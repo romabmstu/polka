@@ -35,6 +35,12 @@ public struct Library: Codable, Equatable, Sendable {
     // MARK: Queries
 
     public var orderedGroups: [TabGroup] {
+        visibleGroups(collapsed: [])
+    }
+
+    /// Build the tree once. An explicit stack keeps deeply nested imports off
+    /// the call stack, and a collapsed parent hides the whole subtree.
+    public func visibleGroups(collapsed: Set<UUID>) -> [TabGroup] {
         var result = groups
         switch groupOrder {
         case .manual:
@@ -48,17 +54,18 @@ public struct Library: Codable, Equatable, Sendable {
         case .size:
             result.sort { $0.tabs.count > $1.tabs.count }
         }
+        let children = Dictionary(grouping: result.filter(\.isPinned) + result.filter { !$0.isPinned }, by: \.parentID)
         var ordered: [TabGroup] = []
         var visited = Set<UUID>()
-        func appendChildren(of parent: UUID?) {
-            let children = result.filter { $0.parentID == parent }
-            for group in children.filter(\.isPinned) + children.filter({ !$0.isPinned }) {
-                guard visited.insert(group.id).inserted else { continue }
-                ordered.append(group)
-                appendChildren(of: group.id)
+        var pending = (children[nil] ?? []).reversed().map { (group: $0, hidden: false) }
+        while let (group, hidden) = pending.popLast() {
+            guard visited.insert(group.id).inserted else { continue }
+            if !hidden { ordered.append(group) }
+            let hideChildren = hidden || collapsed.contains(group.id)
+            for child in (children[group.id] ?? []).reversed() {
+                pending.append((child, hideChildren))
             }
         }
-        appendChildren(of: nil)
         // Preserve orphaned groups rather than hiding them.
         for group in result where visited.insert(group.id).inserted { ordered.append(group) }
         return ordered
@@ -67,20 +74,6 @@ public struct Library: Codable, Equatable, Sendable {
     public var defaultGroupID: UUID {
         if let id = lastUsedGroupID, groups.contains(where: { $0.id == id }) { return id }
         return groups[0].id
-    }
-
-    /// Collapse is presentation state; it never changes the stored hierarchy.
-    public func visibleGroups(collapsed: Set<UUID>) -> [TabGroup] {
-        let byID = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return orderedGroups.filter { group in
-            var parent = group.parentID
-            var visited: Set<UUID> = [group.id]
-            while let id = parent, visited.insert(id).inserted {
-                if collapsed.contains(id) { return false }
-                parent = byID[id]?.parentID
-            }
-            return true
-        }
     }
 
     public func group(_ id: UUID) -> TabGroup? {
@@ -137,7 +130,7 @@ public struct Library: Codable, Equatable, Sendable {
 
     /// Moves a group before or after another one, switching to manual order.
     public mutating func moveGroup(_ id: UUID, relativeTo targetID: UUID, after: Bool) {
-        guard id != targetID else { return }
+        guard id != targetID, let neighbor = group(targetID), canMove(id, under: neighbor.parentID) else { return }
         if groupOrder != .manual {
             groups = orderedGroups
             groupOrder = .manual
@@ -148,29 +141,25 @@ public struct Library: Codable, Equatable, Sendable {
             groups.insert(moving, at: from)
             return
         }
-        moving.isPinned = groups[target].isPinned
-        // Moving next to a group adopts its parent, never one of its descendants.
-        let parent = groups[target].parentID
-        var ancestor = parent
-        var seen = Set<UUID>()
-        while let current = ancestor, seen.insert(current).inserted {
-            if current == id { groups.insert(moving, at: from); return }
-            ancestor = groups.first(where: { $0.id == current })?.parentID
-        }
-        moving.parentID = parent
+        moving.isPinned = neighbor.isPinned
+        moving.parentID = neighbor.parentID
         groups.insert(moving, at: after ? target + 1 : target)
+    }
+
+    private func canMove(_ id: UUID, under parentID: UUID?) -> Bool {
+        guard group(id) != nil else { return false }
+        var ancestor = parentID
+        var seen: Set<UUID> = [id]
+        while let current = ancestor {
+            guard seen.insert(current).inserted, let parent = group(current) else { return false }
+            ancestor = parent.parentID
+        }
+        return true
     }
 
     /// Nests a group without separating it from its descendants.
     public mutating func moveGroup(_ id: UUID, into parentID: UUID) {
-        guard id != parentID, groups.contains(where: { $0.id == parentID }),
-              groups.contains(where: { $0.id == id }) else { return }
-        var ancestor: UUID? = parentID
-        var seen = Set<UUID>()
-        while let current = ancestor, seen.insert(current).inserted {
-            if current == id { return }
-            ancestor = groups.first(where: { $0.id == current })?.parentID
-        }
+        guard canMove(id, under: parentID) else { return }
         if groupOrder != .manual {
             groups = orderedGroups
             groupOrder = .manual
@@ -231,6 +220,7 @@ public struct Library: Codable, Equatable, Sendable {
     /// original untouched so its title and note cannot be lost.
     public mutating func moveTab(_ tabID: UUID, to groupID: UUID, before targetTabID: UUID? = nil) {
         guard
+            targetTabID != tabID,
             let source = groups.firstIndex(where: { $0.tabs.contains { $0.id == tabID } }),
             let destination = groups.firstIndex(where: { $0.id == groupID }),
             let from = groups[source].tabs.firstIndex(where: { $0.id == tabID })
@@ -278,6 +268,34 @@ public struct Library: Codable, Equatable, Sendable {
         // Do not discard entries while loading: duplicates may have different
         // titles or notes, and a later release may understand an old URL.
         ensureInbox()
+        var indexes: [UUID: Int] = [:]
+        var tabs = Set<UUID>()
+        for index in groups.indices {
+            if indexes[groups[index].id] != nil { groups[index].id = UUID() }
+            indexes[groups[index].id] = index
+            for tab in groups[index].tabs.indices {
+                if !tabs.insert(groups[index].tabs[tab].id).inserted {
+                    groups[index].tabs[tab].id = UUID()
+                    tabs.insert(groups[index].tabs[tab].id)
+                }
+            }
+        }
+        // A broken reference or a cycle needs just one edge removed. Keep the
+        // other parent links and all tabs, even in a partially edited file.
+        var checked = Set<Int>()
+        for start in groups.indices where !checked.contains(start) {
+            var chain: Set<Int> = [start]
+            var index = start
+            while let parentID = groups[index].parentID {
+                guard let parent = indexes[parentID], chain.insert(parent).inserted else {
+                    groups[index].parentID = nil
+                    break
+                }
+                if checked.contains(parent) { break }
+                index = parent
+            }
+            checked.formUnion(chain)
+        }
     }
 }
 

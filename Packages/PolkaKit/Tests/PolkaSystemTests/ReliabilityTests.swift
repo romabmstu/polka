@@ -88,7 +88,11 @@ import PolkaCore
     @Test(arguments: Browser.allCases)
     func browserScriptsCompile(_ browser: Browser) async throws {
         guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleIdentifier) != nil else { return }
-        var scripts = [BrowserBridge.newTabScript(for: browser), BrowserBridge.listTabsScript(for: browser)]
+        var scripts = [
+            BrowserBridge.newTabScript(for: browser),
+            BrowserBridge.listTabsScript(for: browser),
+            BrowserBridge.listTabsScript(for: browser, frontWindowOnly: true),
+        ]
         if browser.supportsNewWindowScript { scripts.append(BrowserBridge.newWindowScript(for: browser)) }
         for script in scripts {
             let output = FileManager.default.temporaryDirectory.appending(path: "polka-\(UUID().uuidString).scpt")

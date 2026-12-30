@@ -37,6 +37,7 @@ struct TabsSection: View {
                     .frame(width: 196)
                 VStack(alignment: .leading, spacing: 12) {
                     CurrentPageBar()
+                        .task { await app.tabs.refreshCurrentPage() }
                     if tabs.query.isEmpty {
                         GroupDetail(rename: rename, createChild: createChild)
                     } else {
@@ -91,16 +92,29 @@ private struct GroupList: View {
     }
 
     private func reveal(_ id: UUID?) {
-        var parent = id.flatMap { app.tabs.library.group($0)?.parentID }
+        let groups = Dictionary(app.tabs.library.groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var parent = id.flatMap { groups[$0]?.parentID }
         var visited = Set<UUID>()
+        var collapsed = collapsedGroups
         while let id = parent, visited.insert(id).inserted {
-            setCollapsed(id, false)
-            parent = app.tabs.library.group(id)?.parentID
+            collapsed.remove(id)
+            parent = groups[id]?.parentID
+        }
+        if collapsed != collapsedGroups {
+            collapsedGroupStorage = collapsed.map(\.uuidString).sorted().joined(separator: ",")
         }
     }
 
     var body: some View {
         @Bindable var tabs = app.tabs
+        let collapsed = collapsedGroups
+        let visible = tabs.library.visibleGroups(collapsed: collapsed)
+        let selectedID = tabs.selectedGroupID ?? visible.first?.id
+        let parents = Set(tabs.library.groups.compactMap(\.parentID))
+        let depths = visible.reduce(into: [UUID: Int]()) { levels, group in
+            let parentDepth = group.parentID.flatMap { levels[$0] } ?? -1
+            levels[group.id] = min(5, parentDepth + 1)
+        }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.tertiary)
@@ -122,12 +136,12 @@ private struct GroupList: View {
 
             ScrollView {
                 VStack(spacing: 2) {
-                    ForEach(tabs.library.visibleGroups(collapsed: collapsedGroups)) { group in
-                        GroupRow(group: group, isSelected: tabs.selectedGroup?.id == group.id && tabs.query.isEmpty,
+                    ForEach(visible) { group in
+                        GroupRow(group: group, isSelected: selectedID == group.id && tabs.query.isEmpty,
                                  editingGroupID: $editingGroupID, groupName: $groupName, draggedGroupID: $draggedGroupID,
                                  frames: groupFrames, dropTarget: $groupDropTarget,
-                                 hasChildren: tabs.library.groups.contains { $0.parentID == group.id },
-                                 isCollapsed: collapsedGroups.contains(group.id),
+                                 depth: depths[group.id] ?? 0, hasChildren: parents.contains(group.id),
+                                 isCollapsed: collapsed.contains(group.id),
                                  toggleCollapsed: {
                                      let collapsing = !collapsedGroups.contains(group.id)
                                      if collapsing, let selected = tabs.selectedGroup?.id {
@@ -196,6 +210,7 @@ private struct GroupRow: View {
     @Binding var draggedGroupID: UUID?
     let frames: [UUID: CGRect]
     @Binding var dropTarget: GroupDropTarget?
+    let depth: Int
     let hasChildren: Bool
     let isCollapsed: Bool
     let toggleCollapsed: () -> Void
@@ -203,13 +218,6 @@ private struct GroupRow: View {
     let rename: (TabGroup) -> Void
     let createChild: (TabGroup) -> Void
     @State private var isTargeted = false
-
-    private var depth: Int {
-        var current = group.parentID
-        var seen = Set<UUID>()
-        while let id = current, seen.insert(id).inserted { current = app.tabs.library.group(id)?.parentID }
-        return min(seen.count, 5)
-    }
 
     var body: some View {
         if editingGroupID == group.id {
@@ -301,8 +309,8 @@ private struct GroupRow: View {
             }
             .contentShape(.rect)
         .hoverHighlight(cornerRadius: 10)
-        .dropDestination(for: URL.self) { urls, _ in
-            accept(urls)
+        .dropDestination(for: TabTransfer.self) { transfers, _ in
+            TabDrop.accept(transfers, in: group.id, app: app)
         } isTargeted: { isTargeted = $0 }
         .contextMenu { GroupMenu(group: group, rename: { rename(group) }, createChild: { createChild(group) }) }
     }
@@ -340,23 +348,19 @@ private struct GroupRow: View {
                 dropTarget = nil
             }
     }
+}
 
-    /// A dropped URL is either one of our own tabs being moved (it carries the
-    /// tab's address) or a link dragged in from a browser.
-    private func accept(_ urls: [URL]) -> Bool {
-        let tabs = app.tabs
-        var outside: [PageReference] = []
-        for url in urls {
-            if let source = tabs.library.groups.first(where: { $0.id != group.id && $0.contains(url) }),
-                let tab = source.tabs.first(where: { URLNormalizer.identity(of: $0.url) == URLNormalizer.identity(of: url) })
-            {
-                tabs.moveTab(tab.id, to: group.id)
-            } else {
-                outside.append(PageReference(url: url))
-            }
+@MainActor
+private enum TabDrop {
+    static func accept(_ transfers: [TabTransfer], in group: UUID, before target: UUID? = nil, app: AppModel) -> Bool {
+        let files = transfers.filter { $0.localID == nil && $0.url.isFileURL }.map(\.url)
+        let links = transfers.filter { $0.localID != nil || (!$0.url.isFileURL && URLNormalizer.isSavable($0.url)) }
+        if !links.isEmpty { app.tabs.accept(links, in: group, before: target) }
+        if !files.isEmpty {
+            app.shelf.add(files)
+            app.panel.section = .shelf
         }
-        if !outside.isEmpty { tabs.add(outside, to: group.id) }
-        return true
+        return !files.isEmpty || !links.isEmpty
     }
 }
 
@@ -382,6 +386,9 @@ private struct CurrentPageBar: View {
         let tabs = app.tabs
         HStack(spacing: 12) {
             switch tabs.browserState {
+            case _ where tabs.isReadingPage:
+                ProgressView("Loading tabs…").controlSize(.small)
+                Spacer()
             case .notAuthorized(let browser):
                 Image(systemName: "hand.raised.fill").foregroundStyle(Theme.warning)
                 Text("Allow Polka to control \(browser.name) to save the open tab.")
@@ -646,9 +653,9 @@ private struct TabTile: View {
         }
         .buttonStyle(.plain)
         .help(Text(tab.url.absoluteString))
-        .draggable(tab.url)
-        .dropDestination(for: URL.self) { urls, _ in
-            reorder(urls)
+        .draggable(TabTransfer(tab: tab))
+        .dropDestination(for: TabTransfer.self) { transfers, _ in
+            TabDrop.accept(transfers, in: group.id, before: tab.id, app: app)
         } isTargeted: { isTargeted = $0 }
         .contextMenu { menu }
         .popover(isPresented: $isEditing, arrowEdge: .bottom) {
@@ -677,22 +684,6 @@ private struct TabTile: View {
             app.tabs.removeTab(tab.id)
             app.panel.flash(.init(symbol: "trash", text: String(localized: "Tab deleted"), canUndo: true))
         }
-    }
-
-    /// Dropping a tile onto another reorders within the group; dropping a link
-    /// from outside inserts it at that spot.
-    private func reorder(_ urls: [URL]) -> Bool {
-        let tabs = app.tabs
-        for url in urls {
-            let key = URLNormalizer.identity(of: url)
-            if let moving = tabs.library.groups.lazy.flatMap(\.tabs).first(where: { URLNormalizer.identity(of: $0.url) == key }) {
-                tabs.moveTab(moving.id, to: group.id, before: tab.id)
-            } else {
-                let index = group.tabs.firstIndex { $0.id == tab.id }
-                tabs.add([PageReference(url: url)], to: group.id, at: index)
-            }
-        }
-        return true
     }
 }
 
@@ -829,8 +820,7 @@ private struct TabEditor: View {
     }
 }
 
-/// Adds every link found on the pasteboard — a single URL, a list, Markdown
-/// or a OneTab export — to a group.
+/// Adds a single URL, a list, Markdown or a OneTab export from the pasteboard.
 @MainActor
 enum PasteHandler {
     static func addLinks(to groupID: UUID, app: AppModel) {

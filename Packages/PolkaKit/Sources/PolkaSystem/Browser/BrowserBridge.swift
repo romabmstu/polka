@@ -116,9 +116,10 @@ public struct BrowserBridge: Sendable {
         return Browser(bundleIdentifier: id)
     }
 
-    public func tabs(in browser: Browser) async throws -> [BrowserTab] {
+    public func tabs(in browser: Browser, frontWindowOnly: Bool = false) async throws -> [BrowserTab] {
         guard browser.isRunning else { return [] }
-        let output = try await runScript(Self.listTabsScript(for: browser), arguments: [], browser: browser)
+        let script = Self.listTabsScript(for: browser, frontWindowOnly: frontWindowOnly)
+        let output = try await runScript(script, arguments: [], browser: browser)
         return output.split(separator: Self.recordSeparator).compactMap { record in
             let fields = record.split(separator: Self.fieldSeparator, omittingEmptySubsequences: false)
             guard fields.count == 4, let window = Int(fields[0]), let url = URL(string: String(fields[2])),
@@ -132,7 +133,7 @@ public struct BrowserBridge: Sendable {
 
     /// The tab the user is looking at in the browser's front window.
     public func currentTab(in browser: Browser) async throws -> PageReference? {
-        try await tabs(in: browser).first { $0.window == 1 && $0.isCurrent }?.page
+        try await tabs(in: browser, frontWindowOnly: true).first(where: \.isCurrent)?.page
     }
 
     /// Where opened pages go.
@@ -204,7 +205,7 @@ public struct BrowserBridge: Sendable {
 
     // MARK: Scripts
 
-    static func listTabsScript(for browser: Browser) -> String {
+    static func listTabsScript(for browser: Browser, frontWindowOnly: Bool = false) -> String {
         let current = browser.usesChromiumDictionary ? "id of active tab of w" : "index of current tab of w"
         let key = browser.usesChromiumDictionary ? "id of t" : "index of t"
         let title = browser.usesChromiumDictionary ? "title of t" : "name of t"
@@ -227,6 +228,7 @@ public struct BrowserBridge: Sendable {
                                 set out to out & wi & fs & ((\(key)) = currentKey) & fs & u & fs & n & rs
                             end repeat
                         end try
+                        \(frontWindowOnly ? "if wi > 0 then exit repeat" : "")
                     end repeat
                 end tell
                 return out

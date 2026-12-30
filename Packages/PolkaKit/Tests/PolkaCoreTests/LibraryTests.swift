@@ -182,4 +182,70 @@ import Testing
         library.repair()
         #expect(library.groups[0].tabs.count == 2)
     }
+
+    @Test func repairPreservesGroupsAndTabsWithReusedIdentifiers() {
+        let tab = SavedTab(title: "First", url: URL(string: "https://example.org")!)
+        var copy = tab
+        copy.note = "Keep this"
+        let first = TabGroup(name: "First", tabs: [tab])
+        let second = TabGroup(id: first.id, name: "Second", tabs: [copy])
+        var library = Library(groups: [first, second])
+        library.repair()
+        #expect(library.orderedGroups.map(\.name) == ["First", "Second"])
+        library.removeTab(tab.id)
+        library.deleteGroup(first.id)
+        #expect(library.groups.first?.tabs.first?.note == "Keep this")
+    }
+
+    @Test func repairBreaksParentCyclesAndShowsOrphansAtTheRoot() {
+        var a = TabGroup(name: "A")
+        var b = TabGroup(name: "B")
+        var c = TabGroup(name: "C")
+        a.parentID = b.id
+        b.parentID = a.id
+        c.parentID = UUID()
+        var library = Library(groups: [a, b, c])
+        library.repair()
+        #expect(library.group(c.id)?.parentID == nil)
+        #expect(library.groups.filter { $0.parentID == nil }.count == 2)
+        #expect(library.visibleGroups(collapsed: [a.id, b.id]).count == 2)
+        let repaired = library
+        library.repair()
+        #expect(library == repaired)
+    }
+
+    @Test func droppingTabOntoItselfKeepsOrderAndSorting() {
+        var library = Library()
+        let group = library.defaultGroupID
+        library.add([page("https://a.com"), page("https://b.com")], to: group)
+        library.updateGroup(group) { $0.sortOrder = .title }
+        let tab = library.groups[0].tabs[0]
+        let before = library
+        library.moveTab(tab.id, to: group, before: tab.id)
+        #expect(library == before)
+    }
+
+    @Test func invalidMoveDoesNotChangeSortOrPinState() {
+        var library = Library(groupOrder: .name)
+        let parent = library.createGroup(named: "Parent")
+        let child = library.createGroup(named: "Child", parentID: parent.id)
+        library.updateGroup(child.id) { $0.isPinned = true }
+        let before = library
+        library.moveGroup(parent.id, relativeTo: child.id, after: true)
+        #expect(library == before)
+    }
+
+    @Test func deeplyNestedGroupsKeepTheirOrderWithoutRecursion() {
+        var groups: [TabGroup] = []
+        for index in 0..<10_000 {
+            var group = TabGroup(name: "Group \(index)")
+            group.parentID = groups.last?.id
+            groups.append(group)
+        }
+        var library = Library(groups: groups.reversed())
+        library.repair()
+        #expect(library.orderedGroups.map(\.id) == groups.map(\.id))
+        let visible = library.visibleGroups(collapsed: [groups[4].id])
+        #expect(visible.map(\.id) == groups.prefix(5).map(\.id))
+    }
 }

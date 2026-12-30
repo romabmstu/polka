@@ -111,4 +111,89 @@ import Testing
         try await store.save(old, generation: 1)
         #expect(try await store.load().group(group)?.tabs.count == 2)
     }
+
+    @Test func damagedLibraryRecoversLatestReadableBackupAndKeepsBrokenBytes() async throws {
+        let url = directory.appending(path: "library.json")
+        let store = LibraryStore(fileURL: url)
+        var library = Library()
+        try await store.save(library)
+        let parent = library.createGroup(named: "Work")
+        let child = library.createGroup(named: "Reading", parentID: parent.id)
+        library.add([PageReference(url: URL(string: "https://example.com")!)], to: child.id)
+        try await store.save(library)
+        library.deleteGroup(child.id)
+        try await store.save(library)
+
+        let broken = Data("{ partial write".utf8)
+        try broken.write(to: url)
+        let backup = directory.appending(path: "Recovery/auto-\(UUID().uuidString).json")
+        try broken.write(to: backup)
+        try FileManager.default.setAttributes([.modificationDate: Date.distantFuture], ofItemAtPath: backup.path)
+        let recovered = try await store.load()
+        #expect(recovered.group(child.id)?.parentID == parent.id)
+        #expect(recovered.group(child.id)?.tabs.count == 1)
+        #expect(try await LibraryStore(fileURL: url).load() == recovered)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let original = try #require(files.first { $0.lastPathComponent.hasPrefix("library.unreadable-") })
+        #expect(try Data(contentsOf: original) == broken)
+        #expect(try Data(contentsOf: backup) == broken)
+    }
+
+    @Test func unchangedSnapshotsDoNotDisplaceBackupsOrRemoveUnrelatedFiles() async throws {
+        let store = LibraryStore(fileURL: directory.appending(path: "library.json"))
+        let recovery = directory.appending(path: "Recovery")
+        let unrelated = recovery.appending(path: "auto-notes.json")
+        try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+        try Data("notes".utf8).write(to: unrelated)
+        try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 100)], ofItemAtPath: unrelated.path)
+        var library = Library()
+        try await store.save(library)
+        library.createGroup(named: "First")
+        for generation in 1...25 { try await store.save(library, generation: generation) }
+        let files = try FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)
+        #expect(files.count == 2)
+        #expect(FileManager.default.fileExists(atPath: unrelated.path))
+        for number in 1...25 {
+            library.createGroup(named: String(number))
+            try await store.save(library)
+        }
+        let retained = try FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)
+        #expect(retained.count == 21)
+        #expect(FileManager.default.fileExists(atPath: unrelated.path))
+    }
+
+    @Test func savePreservesConcurrentChangesOutsideBackupRotation() async throws {
+        let url = directory.appending(path: "library.json")
+        let local = LibraryStore(fileURL: url)
+        let other = LibraryStore(fileURL: url)
+        var library = try await local.load()
+        var external = try await other.load()
+        external.createGroup(named: "Saved elsewhere")
+        try await other.save(external)
+        let expected = try Data(contentsOf: url)
+        for index in 0...21 {
+            library.createGroup(named: String(index))
+            try await local.save(library)
+        }
+        let recovery = directory.appending(path: "Recovery")
+        let files = try FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)
+        let preserved = try #require(files.first { $0.lastPathComponent.hasPrefix("conflict-") })
+        #expect(try Data(contentsOf: preserved) == expected)
+        #expect(try await local.load().groups.first?.name == "21")
+    }
+
+    @Test func backupDirectoryLinkCannotRedirectBackupsOrCleanup() async throws {
+        let url = directory.appending(path: "library.json")
+        let store = LibraryStore(fileURL: url)
+        var library = Library()
+        try await store.save(library)
+        let expected = try Data(contentsOf: url)
+        let elsewhere = directory.appending(path: "elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: directory.appending(path: "Recovery"), withDestinationURL: elsewhere)
+        library.createGroup(named: "New")
+        await #expect(throws: (any Error).self) { try await store.save(library) }
+        #expect(try Data(contentsOf: url) == expected)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+    }
 }
