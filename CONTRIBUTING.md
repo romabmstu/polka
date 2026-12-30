@@ -21,7 +21,9 @@ CODE_SIGN_IDENTITY = Apple Development
 
 ## Before opening a pull request
 
-- `make test` passes. New logic goes into `Packages/PolkaKit` with tests; the app target should stay thin.
+- Run `make test` for PolkaKit and `make test-models` for the panel and application models. The model tests use temporary libraries and do not launch Polka.
+- CI also starts the Release app for 20 seconds before publishing a beta or tagged release. Run the launch check only on the disposable CI runner because a second copy of Polka can close the first.
+- With an official copy in `/Applications`, run `POLKA_VERIFY_RELEASES=1 swift test --package-path Packages/PolkaKit --filter verifyPublishedArchive` to download and verify both update channels against the installed copy. This check does not install or launch the downloads.
 - `make format` has been run.
 - User-facing strings are added to `App/Resources/Localizable.xcstrings` with an English source and a Russian translation. If you speak another language, translations are very welcome.
 - Anything that runs a process, builds a script or touches the network follows the rules in [SECURITY.md](SECURITY.md).

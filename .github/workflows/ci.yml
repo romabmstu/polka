@@ -45,6 +45,11 @@ jobs:
       - name: Generate project
         run: brew install xcodegen && xcodegen generate
 
+      - name: Test panel and application models
+        run: |
+          xcodebuild -project Polka.xcodeproj -scheme PolkaModelTests -configuration Debug \
+            -derivedDataPath build -destination 'platform=macOS' CODE_SIGN_IDENTITY=- test
+
       - name: Build app
         id: build
         continue-on-error: true
@@ -99,30 +104,7 @@ jobs:
         # Catches crashes at startup before a build reaches anyone: the app
         # must still be running 20 seconds after launch.
         if: steps.build.outcome == 'success'
-        run: |
-          app=build/Build/Products/Release/Polka.app
-          defaults write io.github.romabmstu.Polka hasSeenWelcome -bool true
-          defaults write io.github.romabmstu.Polka checkForUpdatesAutomatically -bool false
-          "$app/Contents/MacOS/Polka" > launch.log 2>&1 &
-          pid=$!
-          sleep 20
-          if kill -0 "$pid" 2>/dev/null; then
-            kill "$pid"
-            wait "$pid" 2>/dev/null || true
-            echo "::notice title=Launch::Polka ran for 20 seconds without crashing"
-            exit 0
-          fi
-          status=0
-          wait "$pid" || status=$?
-          report=$(ls -t ~/Library/Logs/DiagnosticReports/Polka*.ips 2>/dev/null | head -1 || true)
-          {
-            echo "Exit status $status"
-            tail -n 30 launch.log
-            if [[ -n "$report" ]]; then head -c 4000 "$report"; fi
-          } > failure.txt
-          cat failure.txt
-          echo "::error title=Polka quit during launch::$(awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }' failure.txt)"
-          exit 1
+        run: bash scripts/test-launch.sh build/Build/Products/Release/Polka.app
 
       - name: Upload build
         if: steps.build.outcome == 'success'

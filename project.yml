@@ -50,6 +50,33 @@ targets:
         # Translation exists from macOS 15; weak so Polka still launches on 14.
         OTHER_LDFLAGS: ["$(inherited)", "-weak_framework", "Translation"]
 
+  # Hostless tests exercise the actual models without launching a second
+  # copy of Polka, registering hotkeys or touching the user's library.
+  PolkaModelTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - App/Tests
+      - App/Sources/Model/AgendaModel.swift
+      - App/Sources/Model/ClipboardModel.swift
+      - App/Sources/Model/Preferences.swift
+      - App/Sources/Model/SaveRequest.swift
+      - App/Sources/Model/ShelfModel.swift
+      - App/Sources/Model/TabsModel.swift
+      - App/Sources/Model/TranslatorModel.swift
+      - App/Sources/Model/UpdateModel.swift
+      - App/Sources/Panel/PanelState.swift
+      - App/Sources/Support/UpdateRecovery.swift
+    dependencies:
+      - package: PolkaKit
+        product: PolkaCore
+      - package: PolkaKit
+        product: PolkaSystem
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.romabmstu.Polka.ModelTests
+
   MediaRemoteAdapter:
     type: framework
     platform: macOS
@@ -80,6 +107,13 @@ targets:
         GCC_WARN_INHIBIT_ALL_WARNINGS: YES
 
 schemes:
+  PolkaModelTests:
+    build:
+      targets:
+        PolkaModelTests: [test]
+    test:
+      targets:
+        - PolkaModelTests
   Polka:
     build:
       targets:

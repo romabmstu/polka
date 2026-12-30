@@ -33,10 +33,15 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
+          xcodebuild -project Polka.xcodeproj -scheme PolkaModelTests -configuration Debug \
+            -derivedDataPath build -destination 'platform=macOS' CODE_SIGN_IDENTITY=- test
           xcodebuild -project Polka.xcodeproj -scheme Polka -configuration Release \
             -derivedDataPath build -destination 'generic/platform=macOS' \
             MARKETING_VERSION="${GITHUB_REF_NAME#v}" CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
             CODE_SIGN_IDENTITY=- -quiet build
+
+      - name: Launch smoke test
+        run: bash scripts/test-launch.sh build/Build/Products/Release/Polka.app
 
       - name: Install dmgbuild
         # Only for the designed disk image; packaging falls back without it.
@@ -81,7 +86,7 @@ jobs:
 
           Step by step, with pictures and fixes for common problems: https://romabmstu.github.io/polka/install.html
 
-          Already installed? Polka updates itself — no need to download this by hand.
+          Already installed? Check for updates in Polka and choose Install and Restart.
           NOTES
 
       - name: Publish release

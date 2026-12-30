@@ -23,13 +23,17 @@ Polka runs with your user’s privileges and touches sensitive things (browser t
 
 **Minimal network surface.** HTTPS requests for update checks and optional exchange rates, using an ephemeral `URLSession` with no cookies, cache or credentials, TLS 1.2 or later. The optional Throne integration uses an authenticated encrypted TCP connection restricted to loopback; its control key is stored in Keychain.
 
-**Careful storage.** The library is written atomically with `0600` permissions in a `0700` folder. Previous versions are kept in the adjacent `Recovery` folder. A file that fails to parse is moved aside instead of being overwritten, and a file written by a newer version is left untouched. Polka waits for pending library changes before quitting or installing an update; if saving fails, it reports the error and does not proceed.
+**Careful storage.** Polka writes the tab library atomically with `0600` permissions and creates private directories with `0700` permissions. It keeps up to 20 automatic backups in the adjacent `Recovery` folder. If the file is unreadable, Polka keeps a separate copy and restores the newest readable backup when available. It leaves files from newer versions untouched. Unexpected external edits are preserved separately as `Recovery/conflict-*.json`. A failed save blocks quitting and installing an update.
+
+**Clipboard history.** Polka skips items marked as hidden or transient by the source app. It excludes known FSNT keys and removes matching entries when a key is entered in Settings. Unmarked secrets copied as plain text can still appear in history. The history stays in memory. Adding an image to Files explicitly creates a temporary PNG.
 
 **Least privilege.** Hardened Runtime is on. The only entitlements are Apple Events and Calendars. Each system permission is requested when the related feature is first used.
 
 **Signed updates.** The update metadata and archive are verified against the embedded Ed25519 public key. Each update ships with an `update.json` holding its size, SHA-256 and an Ed25519 signature made in CI with a key kept in GitHub secrets. Polka has the public key built in and installs nothing that does not match; it also checks that the unpacked app has the same bundle identifier and a valid code signature. Downloads are only accepted from this repository's releases.
 
 **Code identity.** Published builds require the project signing certificate; publication fails if it cannot be used. This keeps a consistent code identity across releases, although changing from an older ad hoc build may require granting permissions again. The self-signed certificate does not replace Apple notarization.
+
+**Update recovery.** Polka checks the archive size during download and matches the unpacked app version and build number to the signed manifest. It saves a copy of the installed app before replacing it. If launch fails or macOS reports an early crash, the helper checks that the failed build is still installed before restoring its backup.
 
 **Supply chain.** One vendored component: the [MediaRemote Adapter](Vendor/MediaRemoteAdapter) (BSD 3-Clause), pinned to a reviewed commit and built from source with the app; Polka runs it inside `/usr/bin/perl` with fixed arguments. No package-manager dependencies. GitHub Actions are pinned to commit SHAs. CI uses GitHub-hosted runners with permissions scoped per job; tagged releases carry SHA-256 checksums and build provenance attestations.
 
