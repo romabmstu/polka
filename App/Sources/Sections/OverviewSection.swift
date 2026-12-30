@@ -98,28 +98,41 @@ private struct VPNCard: View {
     var body: some View {
         let vpn = app.vpn
         let active = vpn.active
-        Card(highlight: active?.status == .connected ? Theme.active.opacity(0.7) : nil) {
+        let pending = vpn.pending
+        Card(highlight: active != nil ? Theme.active.opacity(0.7) : nil) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     CardLabel("VPN")
                     Spacer()
-                    if let first = vpn.activeConnections.count <= 1 ? (active ?? vpn.connections.first) : nil {
+                    if pending == nil, vpn.activeConnections.count <= 1,
+                        let first = active ?? vpn.connections.first(where: { $0.status == .disconnected })
+                    {
                         Toggle(isOn: Binding(get: { active != nil }, set: { _ in Task { await vpn.toggle(first) } })) {
                             Text("VPN")
                         }
                         .toggleStyle(PanelSwitchStyle())
-                        .disabled(vpn.switching || first.status == .unknown)
+                        .disabled(vpn.switching)
                     }
                 }
                 Spacer(minLength: 8)
-                (active != nil ? Text("VPN active") : (vpn.hasUnknownStatus ? Text("Status unknown") : Text("No active VPN")))
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(2)
-                    .foregroundStyle(active == nil ? Theme.warning : Theme.active)
-                Text(active?.name ?? (vpn.connections.isEmpty ? String(localized: "No VPN set up") : String(localized: "No active VPN detected")))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+                Group {
+                    if active != nil {
+                        Text("VPN active")
+                    } else if let pending {
+                        pending.status == .connecting ? Text("Connecting…") : Text("Disconnecting…")
+                    } else {
+                        vpn.hasUnknownStatus ? Text("Status unknown") : Text("No active VPN")
+                    }
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(2)
+                .foregroundStyle(active == nil ? Theme.warning : Theme.active)
+                if let name = active?.name ?? pending?.name {
+                    Text(name)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 8)
                 if let active, let since = vpn.connectedSince[active.id] {
                     Text(since, style: .timer)
@@ -209,7 +222,7 @@ private struct ScenariosRow: View {
                     Image(systemName: "sparkles").font(.system(size: 18))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Create a scenario").font(.system(size: 13.5, weight: .semibold))
-                        Text("One click to switch VPN, music and tabs together — for work, calls or the evening.")
+                        Text("Switch VPN, music and tabs in one click.")
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.secondary)
                     }

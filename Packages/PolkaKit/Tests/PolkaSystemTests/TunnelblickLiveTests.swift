@@ -1,12 +1,16 @@
 import Foundation
-import Testing
 import PolkaCore
+import Testing
+
 @testable import PolkaSystem
 
 /// Opt-in: requires a running Tunnelblick and a disposable disconnected configuration.
 @Suite struct TunnelblickLiveTests {
-    @Test func connectsAndRestoresConfiguration() async throws {
-        guard let name = ProcessInfo.processInfo.environment["POLKA_TUNNELBLICK_TEST_CONFIG"], !name.isEmpty else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["POLKA_TUNNELBLICK_TEST_CONFIG"]?.isEmpty == false))
+    func connectsAndRestoresConfiguration() async throws {
+        guard let name = ProcessInfo.processInfo.environment["POLKA_TUNNELBLICK_TEST_CONFIG"], !name.isEmpty else {
+            return
+        }
         let controller = TunnelblickController()
         let initial = try await controller.connections()
         guard initial.first(where: { $0.name == name })?.status == .disconnected else {

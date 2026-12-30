@@ -17,10 +17,25 @@ public struct VPNConnection: Identifiable, Hashable, Sendable {
             }
         }
 
-        public var isActive: Bool { self == .connected || self == .connecting }
+        public var isActive: Bool { self == .connected }
+        public var canDisconnect: Bool { self == .connected || self == .connecting }
+
+        public enum Change: Sendable { case done, wait, send, unavailable }
+
+        /// Sending a second start during a pending connection can restart the
+        /// handshake. Scenarios must wait for the original request to finish.
+        public func change(connect: Bool) -> Change {
+            switch self {
+            case .connected: connect ? .done : .send
+            case .connecting: connect ? .wait : .send
+            case .disconnecting: connect ? .unavailable : .wait
+            case .disconnected: connect ? .send : .done
+            case .invalid, .unknown: .unavailable
+            }
+        }
     }
 
-    /// Service ID — a UUID string assigned by the system.
+    /// System services use the UUID assigned by macOS.
     public let id: String
     public let name: String
     public let status: Status
@@ -39,6 +54,20 @@ public struct VPNConnection: Identifiable, Hashable, Sendable {
 }
 
 public enum SCUtilParser {
+    /// Live polling must distinguish an empty service list from a truncated or
+    /// unrecognized reply. Returning a partial list can hide an active tunnel.
+    public static func checkedConnections(from output: String) -> [VPNConnection]? {
+        let rows = output.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let first = rows.first else { return nil }
+        let hasHeader = first.hasPrefix("Available network connection services in the current set")
+        let list = connections(from: output)
+        guard list.count == rows.count - (hasHeader ? 1 : 0),
+            Set(list.map { $0.id.lowercased() }).count == list.count
+        else { return nil }
+        return list
+    }
+
     /// Parses the output of `scutil --nc list`. Lines that do not look like a
     /// service are skipped rather than guessed at.
     public static func connections(from output: String) -> [VPNConnection] {
@@ -73,7 +102,7 @@ public enum SCUtilParser {
     }
 
     nonisolated(unsafe) private static let serviceLine =
-        /\s*(?<enabled>\*)?\s*\((?<status>[^)]+)\)\s+(?<id>[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\s+(?<kind>.+?)\s+"(?<name>[^"]*)"\s*(?:\[(?<proto>[^\]]*)\])?\s*/
+        /\s*(?<enabled>\*)?\s*\((?<status>[^)]+)\)\s+(?<id>[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\s+(?<kind>.+?)\s+"(?<name>.*)"\s*(?:\[(?<proto>[^\]]*)\])?\s*/
     nonisolated(unsafe) private static let parenthesized = /\((?<value>[A-Za-z0-9.\-]+\.[A-Za-z0-9.\-]+)\)/
     nonisolated(unsafe) private static let serviceID =
         /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/

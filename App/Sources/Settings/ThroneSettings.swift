@@ -38,12 +38,15 @@ struct ThroneSettings: View {
                         SecureField("API key", text: $key)
                             .textContentType(.password)
                             .textFieldStyle(.roundedBorder)
+                            .onChange(of: key) { _, value in app.clipboard.excludeThroneKey(value) }
                             .onSubmit(connect)
                         Button("Paste", action: paste)
                     }
+                    .disabled(testing)
                     HStack(spacing: 8) {
                         Text("Port").foregroundStyle(.secondary)
                         TextField("Port", text: $portText)
+                            .disabled(testing)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 76)
                         Spacer()
@@ -52,7 +55,7 @@ struct ThroneSettings: View {
                             .buttonStyle(.borderedProminent)
                             .disabled(key.isEmpty || testing)
                     }
-                    if let outcome { message(for: outcome) }
+                    if let outcome, outcome != .connected || app.vpn.throneAPIAvailable { message(for: outcome) }
                 }
                 footer
             }
@@ -63,23 +66,34 @@ struct ThroneSettings: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear { portText = String(app.vpn.thronePort) }
+        .task { await app.vpn.refreshThroneStatus() }
     }
 
     // MARK: Parts
 
     private var summary: some View {
-        let connected = app.vpn.throneConfigured
+        let configured = app.vpn.throneConfigured
+        let available = app.vpn.throneAPIAvailable
+        let title: LocalizedStringKey
+        let detail: LocalizedStringKey
+        if available {
+            title = "FSNT API is available"
+            detail = "Polka shows whether FSNT is on and switches it from the VPN section."
+        } else if configured {
+            title = "FSNT key saved"
+            detail = "Polka cannot confirm API access. Open FSNT and check the API, port and key."
+        } else {
+            title = "Set up FSNT / Throne"
+            detail = "Three steps, about a minute. After that Polka shows whether FSNT is on and switches it for you."
+        }
         return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: connected ? "checkmark.circle.fill" : "bolt.horizontal.circle.fill")
+            Image(systemName: available ? "checkmark.circle.fill" : "bolt.horizontal.circle.fill")
                 .font(.system(size: 26))
-                .foregroundStyle(connected ? Color.green : Color.accentColor)
+                .foregroundStyle(available ? Color.green : (configured ? Color.orange : Color.accentColor))
             VStack(alignment: .leading, spacing: 3) {
-                (connected ? Text("FSNT is connected") : Text("FSNT is not connected yet"))
+                Text(title)
                     .font(.system(size: 15, weight: .semibold))
-                StepText(
-                    connected
-                        ? "Polka shows whether FSNT is on and switches it from the VPN section."
-                        : "Three steps, about a minute. After that Polka shows whether FSNT is on and switches it for you.")
+                StepText(detail)
             }
         }
         .padding(.bottom, 4)
@@ -102,7 +116,7 @@ struct ThroneSettings: View {
         let good = outcome == .connected
         let text: LocalizedStringKey =
             switch outcome {
-            case .connected: "Connected. You can close this window."
+            case .connected: "FSNT key saved"
             case .badKey: "This does not look like an FSNT key. Press “Copy” in FSNT again, then “Paste” here."
             case .failed:
                 "FSNT did not accept the connection. Check that FSNT is running, “Enable Throne API” is ticked and you pressed “OK”, then copy the key again."

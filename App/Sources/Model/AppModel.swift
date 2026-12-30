@@ -31,9 +31,11 @@ final class AppModel {
         let preferences = Preferences()
         self.preferences = preferences
         agenda = AgendaModel(preferences: preferences)
-        vpn = VPNModel(preferences: preferences)
+        let key = try? ThroneKeychain.load()
+        vpn = VPNModel(preferences: preferences, storedKey: key)
         calculator = CalculatorModel(defaultCurrency: preferences.favoriteCurrencies.first ?? "USD")
         let tabs = self.tabs
+        if let key { clipboard.excludeThroneKey(key) }
         updates.beforeInstall = { try await tabs.flush() }
     }
 
@@ -53,7 +55,6 @@ final class AppModel {
     func panelDidExpand() {
         vpn.startPolling(fast: true)
         agenda.reload()
-        Task { await tabs.refreshCurrentPage() }
         Task { await calculator.refreshRatesIfNeeded(enabled: preferences.exchangeRatesEnabled) }
     }
 
@@ -142,7 +143,11 @@ final class AppModel {
             for action in scenario.actions {
                 do { try await perform(action) } catch {
                     failures += 1
-                    log.error("Scenario step failed: \(error.localizedDescription, privacy: .public)")
+                    log.error("Scenario step failed: \(error.localizedDescription, privacy: .private)")
+                    if case .vpn = action {
+                        panel.flash(.init(symbol: "exclamationmark.triangle", text: String(localized: "Scenario stopped. Check the VPN connection.")))
+                        return
+                    }
                 }
             }
             let text =
@@ -156,18 +161,18 @@ final class AppModel {
     private func perform(_ action: Scenario.Action) async throws {
         switch action {
         case .vpn(let serviceID):
-            if vpn.connections.isEmpty { await vpn.refresh() }
             guard await vpn.setActive(serviceID) else { throw ScenarioFailure.vpn }
         case .media(.play):
             media.play()
         case .media(.pause):
             media.pause()
         case .openTabGroup(let id):
-            if let group = tabs.library.group(id) { await tabs.openGroup(group, inNewWindow: false) }
+            guard let group = tabs.library.group(id) else { throw CocoaError(.fileNoSuchFile) }
+            await tabs.openGroup(group, inNewWindow: false)
         case .runShortcut(let name):
             try await shortcuts.run(name)
         case .openURL(let url):
-            if URLNormalizer.isSavable(url) { NSWorkspace.shared.open(url) }
+            guard URLNormalizer.isSavable(url), NSWorkspace.shared.open(url) else { throw CocoaError(.fileReadUnknown) }
         case .openApp(let bundleID):
             guard Scenario.isValidBundleID(bundleID),
                 let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)

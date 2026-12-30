@@ -7,6 +7,7 @@ import PolkaCore
 public struct VPNController: Sendable {
     public enum Failure: Error, Equatable {
         case invalidServiceID
+        case invalidResponse
     }
 
     private static let scutil = "/usr/sbin/scutil"
@@ -16,9 +17,10 @@ public struct VPNController: Sendable {
         self.runner = runner
     }
 
-    public func connections() async throws -> [VPNConnection] {
-        let result = try await runner.runChecked(Self.scutil, ["--nc", "list"], timeout: .seconds(5))
-        return SCUtilParser.connections(from: result.output)
+    public func connections(timeout: Duration = .seconds(5)) async throws -> [VPNConnection] {
+        let result = try await runner.runChecked(Self.scutil, ["--nc", "list"], timeout: timeout)
+        guard let list = SCUtilParser.checkedConnections(from: result.output) else { throw Failure.invalidResponse }
+        return list
     }
 
     public func status(of serviceID: String) async throws -> VPNConnection.Status {

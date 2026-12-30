@@ -1,6 +1,6 @@
 import AppKit
-import Observation
 import OSLog
+import Observation
 import PolkaCore
 import PolkaSystem
 
@@ -28,26 +28,29 @@ final class VPNModel {
     @ObservationIgnored private let tunnelblick = TunnelblickController()
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var throneRevision = 0
     private(set) var switching = false
     @ObservationIgnored private var appLocations: [String: URL] = [:]
     @ObservationIgnored private let log = Logger(subsystem: "Polka", category: "vpn")
 
-    init(preferences: Preferences) {
+    init(preferences: Preferences, storedKey: String?) {
         self.preferences = preferences
         let savedPort = UserDefaults.standard.integer(forKey: "throneAPIPort")
         if let port = UInt16(exactly: savedPort), port > 0 { thronePort = port }
-        if let key = try? ThroneKeychain.load(), let client = try? ThroneClient(keyText: key, port: thronePort) {
+        if let key = storedKey, let client = try? ThroneClient(keyText: key, port: thronePort) {
             throne = client
             throneConfigured = true
         }
     }
 
-    var hasUnknownStatus: Bool { systemStatusUnavailable || connections.contains { $0.status == .unknown } }
+    var hasUnknownStatus: Bool {
+        !hasLoaded || systemStatusUnavailable || connections.contains { $0.status == .unknown }
+    }
 
     var activeConnections: [VPNConnection] { connections.filter { $0.status.isActive } }
-
-    var active: VPNConnection? {
-        connections.first { $0.status == .connected } ?? connections.first { $0.status == .connecting }
+    var active: VPNConnection? { connections.first { $0.status.isActive } }
+    var pending: VPNConnection? {
+        connections.first { $0.status == .connecting || $0.status == .disconnecting }
     }
 
     /// Polls quickly while the panel is open and slowly otherwise, so the
@@ -55,58 +58,83 @@ final class VPNModel {
     func startPolling(fast: Bool) {
         polling?.cancel()
         polling = Task { [weak self] in
-            while !Task.isCancelled {
+            while !Task.isCancelled, self != nil {
                 if self?.switching == false { await self?.refresh() }
                 try? await Task.sleep(for: fast ? .seconds(2) : .seconds(15))
             }
         }
     }
 
-    func refresh() async {
+    /// Query the providers concurrently. Publish the results only if the
+    /// request is still current when the last provider replies.
+    @discardableResult
+    func refresh() async -> Bool {
+        guard !Task.isCancelled else { return false }
         refreshGeneration += 1
         let generation = refreshGeneration
-        var list: [VPNConnection] = []
+        async let system = controller.connections()
+        async let tunnels = tunnelblickConnections()
+        async let clients = appConnections()
+        var list: [VPNConnection]
         var systemFailed = false
         do {
-            list = try await controller.connections()
+            list = try await system
         } catch {
+            guard generation == refreshGeneration, !Task.isCancelled else { return false }
             systemFailed = true
-            log.error("Listing VPN services failed: \(error.localizedDescription, privacy: .public)")
-            list = connections.filter(\.isSystemService).map {
-                VPNConnection(id: $0.id, name: $0.name, status: .unknown, isEnabled: $0.isEnabled, providerBundleID: $0.providerBundleID)
-            }
+            log.error("Listing VPN services failed: \(error.localizedDescription, privacy: .private)")
+            list = connections.filter(\.isSystemService).map { $0.withStatus(.unknown) }
         }
-        list += await tunnelblickConnections()
-        list += await appConnections()
+        let (tunnelResult, appResult) = await (tunnels, clients)
+        guard generation == refreshGeneration, !Task.isCancelled else { return false }
+        list += tunnelResult.connections
+        for client in appResult.connections {
+            // Avoid showing a manually added Happ or WireGuard twice.
+            if let id = client.providerBundleID, !supportsThrone(client) {
+                let app = VPNApp(bundleID: id, name: client.name)
+                if list.contains(where: { $0.isSystemService && app.provides($0.providerBundleID) }) { continue }
+            }
+            list.append(client)
+        }
 
-        guard generation == refreshGeneration, !Task.isCancelled else { return }
-        systemStatusUnavailable = systemFailed
-        let now = Date.now
-        for connection in list {
-            if connection.status == .connected {
-                if connectedSince[connection.id] == nil { connectedSince[connection.id] = now }
-            } else {
-                connectedSince[connection.id] = nil
-            }
-        }
-        connections = list
+        systemStatusUnavailable = systemFailed || tunnelResult.failed
+        tunnelblickAccessDenied = tunnelResult.accessDenied
+        runningApps = appResult.running
+        publish(list)
         hasLoaded = true
+        return true
+    }
+
+    private func publish(_ list: [VPNConnection]) {
+        let now = Date.now
+        var dates: [String: Date] = [:]
+        for connection in list where connection.status.isActive {
+            dates[connection.id] = connectedSince[connection.id] ?? now
+        }
+        if dates != connectedSince { connectedSince = dates }
+        if list != connections { connections = list }
     }
 
     func configureThrone(key: String, port: UInt16) async throws {
         guard port > 0 else { throw ThroneClient.Failure.connection }
         let client = try ThroneClient(keyText: key, port: port)
-        _ = try await client.status()
+        throneRevision += 1
+        let revision = throneRevision
+        guard try await client.status() != .unknown else { throw ThroneClient.Failure.protocolError }
+        try Task.checkCancellation()
+        guard revision == throneRevision else { throw CancellationError() }
         try ThroneKeychain.save(key.trimmingCharacters(in: .whitespacesAndNewlines))
         throne = client
         thronePort = port
         UserDefaults.standard.set(Int(port), forKey: "throneAPIPort")
         throneConfigured = true
         await refresh()
+        guard revision == throneRevision else { throw CancellationError() }
     }
 
     func removeThrone() throws {
         try ThroneKeychain.remove()
+        throneRevision += 1
         throne = nil
         throneConfigured = false
         Task { await refresh() }
@@ -116,84 +144,191 @@ final class VPNModel {
         connection.isAppManaged && connection.providerBundleID?.lowercased() == "moe.throne.macosx" && throneConfigured
     }
 
-    /// Each switch changes only its own connection.
-    func toggle(_ connection: VPNConnection) async {
-        guard let current = connections.first(where: { $0.id == connection.id }) else { return }
-        await change(current, connect: !current.status.isActive)
+    /// A saved key alone says nothing about the current API or tunnel state.
+    var throneAPIAvailable: Bool {
+        connections.contains { supportsThrone($0) && $0.status != .unknown }
     }
 
-    /// A scenario enables its selected VPN, or disconnects known active VPNs.
+    func refreshThroneStatus() async {
+        guard !switching, let connection = connections.first(where: { supportsThrone($0) }) else { return }
+        _ = await recheck(connection)
+    }
+
+    /// Keep the intent of the switch the user clicked. A newer observation may
+    /// already match that intent; inverting it again would undo the user's change.
+    func toggle(_ connection: VPNConnection) async {
+        guard !switching, !Task.isCancelled,
+            let current = connections.first(where: { $0.id == connection.id })
+        else { return }
+        let connect = !connection.status.canDisconnect
+        switching = true
+        refreshGeneration += 1
+        defer { finishSwitching() }
+        lastError = nil
+        await change(current, connect: connect)
+    }
+
+    // A client may have changed another tunnel while we were waiting. Refresh
+    // the full list without making the selected switch wait for unrelated apps.
+    private func finishSwitching() {
+        switching = false
+        Task { [weak self] in
+            if self?.switching == false { await self?.refresh() }
+        }
+    }
+
+    /// A scenario must recheck the clients even if the last poll looked current.
     @discardableResult
     func setActive(_ id: String?) async -> Bool {
+        guard !switching, !Task.isCancelled else { return false }
+        switching = true
+        defer {
+            if id != nil { finishSwitching() } else { switching = false }
+        }
+        lastError = nil
+        guard await refresh() else { return false }
         if let id {
-            guard let connection = connections.first(where: { $0.id == id }) else { return false }
-            if connection.status == .connected { return true }
-            if connection.status != .disconnected {
+            guard let connection = connections.first(where: { $0.id == id }) else {
                 lastError = String(localized: "VPN status is unknown or changing. Check the VPN app.")
                 return false
             }
             return await change(connection, connect: true)
         }
         var success = true
-        for connection in activeConnections {
+        let targets = connections.filter { $0.status.canDisconnect || $0.status == .disconnecting }
+        for connection in targets {
+            guard !Task.isCancelled else { return false }
             if !(await change(connection, connect: false)) { success = false }
         }
+        if !targets.isEmpty, !(await refresh()) { return false }
         if hasUnknownStatus {
             lastError = String(localized: "Some VPN states are unknown. Check their apps.")
-            success = false
-        } else if !success {
-            lastError = String(localized: "Some VPNs could not be disconnected. Check their apps.")
+            return false
         }
-        return success
+        if !success || active != nil || pending != nil {
+            lastError = String(localized: "Some VPNs could not be disconnected. Check their apps.")
+            return false
+        }
+        return true
+    }
+
+    func canLaunchThrone(_ connection: VPNConnection) -> Bool {
+        guard supportsThrone(connection), let id = connection.providerBundleID else { return false }
+        return connection.status == .unknown && !runningApps.contains(id)
     }
 
     @discardableResult
     private func change(_ connection: VPNConnection, connect: Bool) async -> Bool {
-        guard !switching else { return false }
-        switching = true
-        defer { switching = false }
         busy.insert(connection.id)
         defer { busy.remove(connection.id) }
-        lastError = nil
+        let action = connection.status.change(connect: connect)
+        switch action {
+        case .done:
+            // Other providers may have taken seconds to finish the initial
+            // poll. Recheck the selected VPN before a scenario opens any URLs.
+            guard connect else { return true }
+            guard await recheck(connection) == .connected else {
+                lastError = String(localized: "VPN status is unknown or changing. Check the VPN app.")
+                return false
+            }
+            return true
+        case .wait: return await confirm(connection, connect: connect)
+        case .unavailable:
+            guard connect && canLaunchThrone(connection) else {
+                lastError = String(localized: "VPN status is unknown or changing. Check the VPN app.")
+                return false
+            }
+        case .send: break
+        }
         do {
+            try Task.checkCancellation()
             if let bundleID = VPNApp.bundleID(fromConnectionID: connection.id) {
-                if supportsThrone(connection), let throne {
-                    if connect && !isRunning(bundleID) {
-                        try await launch(bundleID)
-                        var ready = false
-                        for _ in 0..<20 {
-                            if (try? await throne.status()) != nil { ready = true; break }
-                            try await Task.sleep(for: .milliseconds(500))
-                        }
-                        guard ready else { throw ThroneClient.Failure.connection }
-                    }
-                    try await throne.setConnected(connect)
-                } else {
-                    if connect { try await launch(bundleID) }
+                guard supportsThrone(connection), let throne else {
                     lastError = String(localized: "Open the VPN app to control its connection.")
+                    return false
                 }
+                if connect && (!isRunning(bundleID) || connection.status == .unknown) {
+                    let revision = throneRevision
+                    if !isRunning(bundleID) { try await launch(bundleID) }
+                    let deadline = ContinuousClock.now + .seconds(10)
+                    var status = VPNConnection.Status.unknown
+                    repeat {
+                        try Task.checkCancellation()
+                        status = (try? await throne.status()) ?? .unknown
+                        if status != .unknown { break }
+                        try await Task.sleep(for: .milliseconds(500))
+                    } while revision == throneRevision && ContinuousClock.now < deadline
+                    guard revision == throneRevision, status != .unknown else { throw ThroneClient.Failure.connection }
+                    runningApps.insert(bundleID)
+                    // FSNT may have started its own connection when launched.
+                    if status.canDisconnect { return await confirm(connection, connect: true) }
+                    guard status == .disconnected else { throw ThroneClient.Failure.connection }
+                }
+                try await throne.setConnected(connect)
             } else if let name = Tunnelblick.configurationName(fromConnectionID: connection.id) {
                 if connect { try await tunnelblick.connect(name) } else { try await tunnelblick.disconnect(name) }
             } else if connection.isSystemService {
-                if connect { try await controller.connect(connection.id) } else { try await controller.disconnect(connection.id) }
+                if connect {
+                    try await controller.connect(connection.id)
+                } else {
+                    try await controller.disconnect(connection.id)
+                }
+            } else {
+                throw VPNController.Failure.invalidServiceID
             }
+        } catch is CancellationError {
+            return false
         } catch TunnelblickController.Failure.notAuthorized {
-            lastError = String(localized: "Allow Polka to control Tunnelblick in System Settings › Privacy & Security › Automation.")
+            lastError = String(
+                localized: "Allow Polka to control Tunnelblick in System Settings › Privacy & Security › Automation.")
             SystemSettings.open(.automation)
+            return false
         } catch {
             lastError = String(localized: "The VPN client did not respond. Open it to check its settings.")
-            log.error("VPN switch failed: \(error.localizedDescription, privacy: .public)")
+            log.error("VPN switch failed: \(error.localizedDescription, privacy: .private)")
+            return false
         }
-        guard lastError == nil else { return false }
-        let attempts = connection.isTunnelblick ? 14 : 6
-        for _ in 0..<attempts {
-            await refresh()
-            if let status = connections.first(where: { $0.id == connection.id })?.status,
-                connect ? status == .connected : status == .disconnected { return true }
-            try? await Task.sleep(for: .milliseconds(700))
+
+        return await confirm(connection, connect: connect)
+    }
+
+    // A slow third-party API must not block confirmation of another connection.
+    private func confirm(_ connection: VPNConnection, connect: Bool) async -> Bool {
+        let deadline = ContinuousClock.now + (connection.isTunnelblick ? .seconds(25) : .seconds(15))
+        let revision = throneRevision
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            guard !connection.isAppManaged || revision == throneRevision else { return false }
+            if await recheck(connection) == (connect ? .connected : .disconnected) { return true }
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return false }
         }
         lastError = String(localized: "VPN state did not change in time. Check the VPN app.")
         return false
+    }
+
+    private func recheck(_ connection: VPNConnection) async -> VPNConnection.Status? {
+        let generation = refreshGeneration
+        let revision = throneRevision
+        let status = await status(of: connection)
+        guard !Task.isCancelled, generation == refreshGeneration,
+            !connection.isAppManaged || revision == throneRevision,
+            let index = connections.firstIndex(where: { $0.id == connection.id })
+        else { return nil }
+        var updated = connections
+        updated[index] = updated[index].withStatus(status)
+        publish(updated)
+        return status
+    }
+
+    private func status(of connection: VPNConnection) async -> VPNConnection.Status {
+        if connection.isSystemService {
+            return (try? await controller.status(of: connection.id)) ?? .unknown
+        }
+        if connection.isTunnelblick, isRunning(Tunnelblick.bundleID) {
+            let list = try? await tunnelblick.connections(timeout: .seconds(5))
+            return list?.first(where: { $0.id == connection.id })?.status ?? .unknown
+        }
+        if supportsThrone(connection) { return (try? await throne?.status()) ?? .unknown }
+        return .unknown
     }
 
     /// The app that owns a tunnel, found from its extension's bundle identifier
@@ -213,28 +348,28 @@ final class VPNModel {
 
     /// Asks Tunnelblick for live states while it runs; otherwise lists the
     /// installed configurations as off, without starting it.
-    private func tunnelblickConnections() async -> [VPNConnection] {
-        guard appURL(for: Tunnelblick.bundleID) != nil else { return [] }
-        if isRunning(Tunnelblick.bundleID) {
+    private func tunnelblickConnections() async -> (connections: [VPNConnection], failed: Bool, accessDenied: Bool) {
+        guard appURL(for: Tunnelblick.bundleID) != nil else { return ([], false, false) }
+        let running = isRunning(Tunnelblick.bundleID)
+        var denied = false
+        if running {
             do {
-                let result = try await tunnelblick.connections()
-                tunnelblickAccessDenied = false
-                return result
+                return (try await tunnelblick.connections(), false, false)
             } catch TunnelblickController.Failure.notAuthorized {
-                tunnelblickAccessDenied = true
-                return TunnelblickController.installedConfigurationNames().map {
-                    Tunnelblick.connection(named: $0, status: .unknown)
-                }
+                denied = true
             } catch {
-                log.error("Reading Tunnelblick failed: \(error.localizedDescription, privacy: .public)")
-                return TunnelblickController.installedConfigurationNames().map {
-                    Tunnelblick.connection(named: $0, status: .unknown)
+                if !Task.isCancelled {
+                    log.error("Reading Tunnelblick failed: \(error.localizedDescription, privacy: .private)")
                 }
             }
         }
-        return TunnelblickController.installedConfigurationNames().map {
-            Tunnelblick.connection(named: $0, status: .disconnected)
+        let installed = await Task.detached { TunnelblickController.installedConfigurationNames() }.value
+        var names = installed
+        if running {
+            for old in connections where old.isTunnelblick && !names.contains(old.name) { names.append(old.name) }
         }
+        let list = names.map { Tunnelblick.connection(named: $0, status: running ? .unknown : .disconnected) }
+        return (list, running, denied)
     }
 
     // MARK: App-managed clients
@@ -244,14 +379,16 @@ final class VPNModel {
         var result: [VPNApp] = []
         for entry in VPNApp.known {
             if let app = detect(names: entry.names, bundleIDs: entry.bundleIDs),
-                !result.contains(where: { $0.bundleID == app.bundleID })
+                !result.contains(where: { $0.bundleID.caseInsensitiveCompare(app.bundleID) == .orderedSame })
             {
                 result.append(app)
             }
         }
         // Tunnelblick has its own, richer integration.
         for app in preferences.vpnApps
-        where app.bundleID != Tunnelblick.bundleID && !result.contains(where: { $0.bundleID == app.bundleID }) {
+        where app.bundleID.lowercased() != Tunnelblick.bundleID
+            && !result.contains(where: { $0.bundleID.caseInsensitiveCompare(app.bundleID) == .orderedSame })
+        {
             result.append(app)
         }
         return result
@@ -278,7 +415,9 @@ final class VPNModel {
     }
 
     func appURL(for bundleID: String) -> URL? {
-        if let url = appLocations[bundleID] { return url }
+        if let url = appLocations[bundleID], FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+            return url
+        }
         let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
         if let url { appLocations[bundleID] = url }
         return url
@@ -288,7 +427,10 @@ final class VPNModel {
         for id in bundleIDs {
             if let url = appURL(for: id) { return VPNApp(bundleID: id, name: displayName(of: url)) }
         }
-        let folders = [URL(filePath: "/Applications"), FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications")]
+        let folders = [
+            URL(filePath: "/Applications"),
+            FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications"),
+        ]
         for name in names {
             for folder in folders {
                 let url = folder.appending(path: name + ".app")
@@ -302,7 +444,8 @@ final class VPNModel {
     }
 
     private func displayName(of url: URL) -> String {
-        FileManager.default.displayName(atPath: url.path(percentEncoded: false)).replacingOccurrences(of: ".app", with: "")
+        FileManager.default.displayName(atPath: url.path(percentEncoded: false)).replacingOccurrences(
+            of: ".app", with: "")
     }
 
     private func isRunning(_ bundleID: String) -> Bool {
@@ -310,27 +453,35 @@ final class VPNModel {
     }
 
     /// Only the client's authenticated API establishes its connection state.
-    private func appConnections() async -> [VPNConnection] {
+    private func appConnections() async -> (connections: [VPNConnection], running: Set<String>) {
         let apps = configuredApps
         let running = Set(apps.map(\.bundleID).filter { isRunning($0) })
-        runningApps = running
         var list: [VPNConnection] = []
         for app in apps {
             var status: VPNConnection.Status = .unknown
             if app.bundleID.lowercased() == "moe.throne.macosx", let throne {
                 status = (try? await throne.status()) ?? .unknown
             }
-            list.append(VPNConnection(id: app.id, name: app.name, status: status, isEnabled: true, providerBundleID: app.bundleID))
+            list.append(
+                VPNConnection(
+                    id: app.id, name: app.name, status: status, isEnabled: true, providerBundleID: app.bundleID))
         }
-        return list
+        return (list, running)
     }
 
     private func launch(_ bundleID: String) async throws {
-        guard let url = appURL(for: bundleID) else { throw CocoaError(.fileNoSuchFile) }
+        guard let url = appURL(for: bundleID),
+            Bundle(url: url)?.bundleIdentifier?.caseInsensitiveCompare(bundleID) == .orderedSame
+        else { throw CocoaError(.fileNoSuchFile) }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.addsToRecentItems = false
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
     }
+}
 
+private extension VPNConnection {
+    func withStatus(_ status: Status) -> VPNConnection {
+        VPNConnection(id: id, name: name, status: status, isEnabled: isEnabled, providerBundleID: providerBundleID)
+    }
 }

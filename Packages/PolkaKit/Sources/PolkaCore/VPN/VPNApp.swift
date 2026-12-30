@@ -28,6 +28,13 @@ public struct VPNApp: Identifiable, Hashable, Codable, Sendable {
         Scenario.isValidBundleID(id)
     }
 
+    /// A manually added app may already be represented by its network extension.
+    public func provides(_ providerBundleID: String?) -> Bool {
+        guard let provider = providerBundleID?.lowercased() else { return false }
+        let app = bundleID.lowercased()
+        return provider == app || provider.hasPrefix(app + ".")
+    }
+
     /// Clients Polka looks for without being told. Matched by bundle
     /// identifier first, then by the app's name in the Applications folder,
     /// because rebranded builds keep the name but not always the identifier.
@@ -38,15 +45,14 @@ public struct VPNApp: Identifiable, Hashable, Codable, Sendable {
 }
 
 extension VPNConnection {
-    /// Whether this entry is an app Polka launches and quits rather than a
-    /// service in System Settings › VPN.
+    /// Whether this entry belongs to an app outside System Settings › VPN.
     public var isAppManaged: Bool { id.hasPrefix(VPNApp.idPrefix) }
 }
 
 /// Reads what proxy-based clients change in the network settings.
 public enum NetworkRouting {
     /// Parses `scutil --proxy`. True when an HTTP, HTTPS or SOCKS system proxy
-    /// is switched on and points at this Mac — the mark of a local client.
+    /// is switched on and points at this Mac.
     public static func localProxyEnabled(scutilProxyOutput output: String) -> Bool {
         var values: [String: String] = [:]
         for line in output.split(whereSeparator: \.isNewline) {

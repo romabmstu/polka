@@ -1,6 +1,6 @@
 import PolkaCore
-import UniformTypeIdentifiers
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct VPNSection: View {
     @Environment(AppModel.self) private var app
@@ -45,9 +45,11 @@ struct VPNSection: View {
                     .background(Theme.card, in: .rect(cornerRadius: 12))
                 }
                 footer
-                Text("Multiple VPNs may conflict. Their routes and DNS settings determine which traffic uses each connection.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.tertiary)
+                Text(
+                    "Multiple VPNs may conflict. Their routes and DNS settings determine which traffic uses each connection."
+                )
+                .font(.caption)
+                .foregroundStyle(Theme.tertiary)
             }
         }
     }
@@ -60,6 +62,8 @@ struct VPNSection: View {
                 .frame(width: 8, height: 8)
             if !vpn.activeConnections.isEmpty {
                 Text("Active VPNs: \(vpn.activeConnections.count)")
+            } else if let pending = vpn.pending {
+                pending.status == .connecting ? Text("Connecting…") : Text("Disconnecting…")
             } else if vpn.hasUnknownStatus {
                 Text("VPN status is unknown")
             } else {
@@ -104,26 +108,32 @@ private struct ConnectionTile: View {
                     Spacer()
                     if isBusy {
                         ProgressView().controlSize(.small)
+                    } else if connection.status == .connecting {
+                        Button("Cancel") { Task { await vpn.toggle(connection) } }
+                            .buttonStyle(.plain)
+                            .disabled(vpn.switching)
                     } else if connection.isTunnelblick, connection.status == .unknown, vpn.tunnelblickAccessDenied {
                         Button("Allow access…") { SystemSettings.open(.automation) }
                             .buttonStyle(.plain)
                             .foregroundStyle(Theme.accent)
                             .help(Text("Allow Polka to control Tunnelblick in Automation settings."))
+                    } else if vpn.canLaunchThrone(connection) {
+                        Button("Connect") { Task { await vpn.toggle(connection) } }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.accent)
+                            .disabled(vpn.switching)
                     } else if connection.isAppManaged, connection.status == .unknown {
                         if connection.providerBundleID?.lowercased() == "moe.throne.macosx" {
                             Button("Set up FSNT…") { FSNTSetupWindow.show(app) }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(Theme.accent)
-                        } else if let appURL {
-                            Button("Open App") { NSWorkspace.shared.open(appURL) }
-                                .buttonStyle(.plain)
                         }
                     } else {
                         Toggle(isOn: Binding(get: { isOn }, set: { _ in Task { await vpn.toggle(connection) } })) {
                             Text(connection.name)
                         }
                         .toggleStyle(PanelSwitchStyle())
-                        .disabled(vpn.switching || connection.status == .unknown || connection.status == .disconnecting)
+                        .disabled(vpn.switching || (!isOn && connection.status != .disconnected))
                     }
                 }
                 Text(connection.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)

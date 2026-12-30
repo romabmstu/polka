@@ -29,10 +29,21 @@ public enum Tunnelblick {
     public static func status(fromState state: String) -> VPNConnection.Status {
         switch state.trimmingCharacters(in: .whitespaces).uppercased() {
         case "CONNECTED": .connected
-        case "EXITING", "", "SLEEP", "DISCONNECTED": .disconnected
+        case "EXITING", "DISCONNECTED": .disconnected
+        case "": .unknown
         case "DISCONNECTING": .disconnecting
         default: .connecting
         }
+    }
+
+    public static func checkedConnections(fromScriptOutput output: String) -> [VPNConnection]? {
+        if output.isEmpty { return [] }
+        guard output.last == "\u{1E}" else { return nil }
+        let result = connections(fromScriptOutput: output)
+        guard result.count == output.filter({ $0 == "\u{1E}" }).count,
+            Set(result.map(\.id)).count == result.count
+        else { return nil }
+        return result
     }
 
     /// Parses `name␟state␞` records produced by Polka's listing script.
@@ -60,7 +71,8 @@ public enum Tunnelblick {
     }
 
     public static func connection(named name: String, status: VPNConnection.Status) -> VPNConnection {
-        VPNConnection(id: connectionID(for: name), name: name, status: status, isEnabled: true, providerBundleID: bundleID)
+        VPNConnection(
+            id: connectionID(for: name), name: name, status: status, isEnabled: true, providerBundleID: bundleID)
     }
 }
 

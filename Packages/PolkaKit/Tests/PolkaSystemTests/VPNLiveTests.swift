@@ -1,11 +1,13 @@
 import Foundation
-import Testing
 import PolkaCore
+import Testing
+
 @testable import PolkaSystem
 
 /// Explicit opt-in test against a disconnected macOS VPN configuration.
 @Suite struct VPNLiveTests {
-    @Test func connectsAndRestoresSystemVPN() async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["POLKA_SYSTEM_VPN_TEST_ID"]?.isEmpty == false))
+    func connectsAndRestoresSystemVPN() async throws {
         guard let id = ProcessInfo.processInfo.environment["POLKA_SYSTEM_VPN_TEST_ID"], !id.isEmpty else { return }
         let controller = VPNController()
         guard try await controller.status(of: id) == .disconnected else {
