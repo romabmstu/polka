@@ -16,7 +16,6 @@ struct MediaSection: View {
     @State private var isChangingOutput = false
     @State private var volumeRevision = 0
     @State private var editedOutputID: UInt32?
-    private let system = SystemControls()
 
     var body: some View {
         let media = app.media
@@ -47,7 +46,7 @@ struct MediaSection: View {
                             if media.isStalled {
                                 StalledLabel(size: 14)
                             } else {
-                                Text([item.artist, item.album].compactMap { $0 }.joined(separator: " — "))
+                                Text([item.artist, item.album].compactMap { $0 }.joined(separator: " · "))
                                     .font(.system(size: 14))
                                     .foregroundStyle(Theme.secondary)
                                     .lineLimit(1)
@@ -93,21 +92,25 @@ struct MediaSection: View {
                     if !isChangingOutput {
                         let revision = volumeRevision
                         do {
-                            let next = try await Task.detached { try AudioOutputs.snapshot() }.value
+                            let (next, level) = try await Task.detached {
+                                (try AudioOutputs.snapshot(), OutputVolume.current())
+                            }.value
+                            guard !Task.isCancelled else { return }
                             if revision == volumeRevision && !isChangingOutput {
                                 if let previous = outputs, previous.selectedID != next.selectedID {
                                     volumeRevision += 1
                                 }
                                 outputs = next
                                 outputError = false
+                                showVolume(level)
                             }
                         } catch {
+                            guard !Task.isCancelled else { return }
                             if revision == volumeRevision { outputError = true }
                         }
                     }
                     // Changes arrive at once from the task above; this catches
                     // a device that doesn't announce them.
-                    showVolume(OutputVolume.current())
                     try? await Task.sleep(for: .seconds(2))
                 }
             }
@@ -135,26 +138,31 @@ struct MediaSection: View {
                 if editing {
                     editedOutputID = outputs?.selectedID
                 } else {
-                    guard let editedOutputID, (try? AudioOutputs.snapshot().selectedID) == editedOutputID else {
+                    guard let editedOutputID else {
                         volumeError = true
-                        volumeRevision += 1
                         return
                     }
                     let value = Int(volume.rounded())
                     isWritingVolume = true
                     volumeRevision += 1
                     Task {
-                        do { try await system.setVolume(percent: value); volumeError = false; isMuted = false }
-                        catch { volumeError = true }
+                        do {
+                            try await Task.detached {
+                                try OutputVolume.set(percent: value, on: editedOutputID)
+                            }.value
+                            volumeError = false
+                        } catch { volumeError = true }
+                        let level = await Task.detached { OutputVolume.current() }.value
                         isWritingVolume = false
+                        showVolume(level)
                     }
                 }
             }) { Text("Volume") }
-            .disabled(!volumeAvailable || isWritingVolume || isChangingOutput)
+            .disabled(outputs == nil || !volumeAvailable || isWritingVolume || isChangingOutput)
             if volumeError {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
             }
-            Text(volumeAvailable ? "\(Int(volume.rounded()))%" : "—")
+            Text(volumeAvailable ? "\(Int(volume.rounded()))%" : "–")
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundStyle(Theme.secondary).frame(width: 36, alignment: .trailing)
           }
@@ -171,23 +179,19 @@ struct MediaSection: View {
                               let revision = volumeRevision
                               Task {
                                   do {
-                                      let next = try await Task.detached {
+                                      let (next, level) = try await Task.detached {
                                           try AudioOutputs.select(device.id)
-                                          return try AudioOutputs.snapshot()
+                                          return (try AudioOutputs.snapshot(), OutputVolume.current())
                                       }.value
                                       outputs = next
                                       outputError = false
                                       selectionError = false
-                                      let level = OutputVolume.current()
-                                      if revision == volumeRevision && !editingVolume && !isWritingVolume {
-                                          if let level {
-                                              volume = Double(level.percent)
-                                              isMuted = level.isMuted
-                                          }
-                                          volumeAvailable = level != nil
-                                      }
-                                  } catch { selectionError = true }
-                                  isChangingOutput = false
+                                      isChangingOutput = false
+                                      if revision == volumeRevision { showVolume(level) }
+                                  } catch {
+                                      selectionError = true
+                                      isChangingOutput = false
+                                  }
                               }
                           } label: {
                               if device.id == snapshot.selectedID { Label(device.name, systemImage: "checkmark") }

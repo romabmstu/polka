@@ -90,10 +90,14 @@ struct PlaybackBar: View {
                 .contentShape(.rect)
                 .gesture(
                     DragGesture(minimumDistance: 0)
-                        .onChanged { dragFraction = min(max($0.location.x / proxy.size.width, 0), 1) }
+                        .onChanged {
+                            guard proxy.size.width > 0 else { return }
+                            dragFraction = min(max($0.location.x / proxy.size.width, 0), 1)
+                        }
                         .onEnded { value in
-                            media.seek(to: min(max(value.location.x / proxy.size.width, 0), 1))
                             dragFraction = nil
+                            guard proxy.size.width > 0 else { return }
+                            media.seek(to: min(max(value.location.x / proxy.size.width, 0), 1))
                         }
                 )
             }
@@ -113,8 +117,7 @@ struct PlaybackBar: View {
     }
 
     static func format(_ seconds: TimeInterval?) -> String {
-        guard let seconds, seconds.isFinite, seconds >= 0 else { return "–:––" }
-        let total = Int(seconds)
+        guard let seconds, seconds >= 0, let total = Int(exactly: seconds.rounded(.down)) else { return "–:––" }
         return total >= 3600
             ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
             : String(format: "%d:%02d", total / 60, total % 60)
@@ -205,7 +208,7 @@ struct StalledLabel: View {
     }
 }
 
-/// "Yandex Music" / "Safari" — which app the controls act on.
+/// The app receiving the playback commands, such as Yandex Music or Safari.
 struct PlayingSource: View {
     @Environment(AppModel.self) private var app
 

@@ -28,8 +28,12 @@ final class MediaModel {
     private(set) var isOffline = false
 
     @ObservationIgnored private let adapter = NowPlayingAdapter(bundle: .main)
+    @ObservationIgnored private var session: UUID?
+    @ObservationIgnored private var playbackRevision = 0
     @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var playerLaunch: Task<Void, Never>?
     @ObservationIgnored private var watch = PlaybackWatch()
+    @ObservationIgnored private var soundIsOut: Bool?
     @ObservationIgnored private let network = NetworkStatus()
     @ObservationIgnored private let log = Logger(subsystem: "Polka", category: "media")
 
@@ -50,6 +54,7 @@ final class MediaModel {
     }
 
     func start() {
+        guard session == nil else { return }
         network.start()
         guard let adapter else {
             usesMediaKeys = true
@@ -57,17 +62,31 @@ final class MediaModel {
             log.error("MediaRemote adapter not found in the app bundle; using media keys")
             return
         }
+        let id = UUID()
+        session = id
         adapter.start { [weak self] item in
-            Task { @MainActor in self?.apply(item) }
+            Task { @MainActor in
+                guard let self, self.session == id else { return }
+                self.apply(item)
+            }
         }
     }
 
     func stop() {
+        session = nil
         adapter?.stop()
-        ticker?.cancel()
+        playerLaunch?.cancel()
+        playerLaunch = nil
+        isStartingPlayer = false
+        apply(nil)
     }
 
     private func apply(_ item: NowPlaying?) {
+        playbackRevision += 1
+        if item?.appBundleIdentifier != nowPlaying?.appBundleIdentifier || item?.title != nowPlaying?.title {
+            watch = PlaybackWatch()
+            soundIsOut = nil
+        }
         if item?.artwork != nowPlaying?.artwork || item?.title != nowPlaying?.title {
             artwork = item?.artwork.flatMap(NSImage.init(data:))
         }
@@ -84,18 +103,22 @@ final class MediaModel {
         if reportsPlaying, ticker == nil {
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
+                    // A Bluetooth disconnect can make the hardware query slow.
+                    let running = await Task.detached { AudioActivity.isOutputRunning() }.value
+                    guard !Task.isCancelled, self != nil else { return }
+                    self?.tick(soundIsOut: running)
                     try? await Task.sleep(for: .seconds(1))
-                    guard !Task.isCancelled else { return }
-                    self?.tick()
                 }
             }
         } else if !reportsPlaying {
             ticker?.cancel()
             ticker = nil
+            soundIsOut = nil
         }
     }
 
-    private func tick() {
+    private func tick(soundIsOut: Bool?) {
+        self.soundIsOut = soundIsOut
         checkPlayback()
         if !isStalled { clock = .now }
     }
@@ -105,7 +128,7 @@ final class MediaModel {
         let state = watch.update(
             reportsPlaying: reportsPlaying,
             playbackRate: nowPlaying?.playbackRate ?? 1,
-            soundIsOut: reportsPlaying ? AudioActivity.isOutputRunning() : nil)
+            soundIsOut: soundIsOut)
         let stalled = state == .stalled
         let offline = stalled && !network.isOnline
         if stalled != isStalled {
@@ -124,41 +147,53 @@ final class MediaModel {
     func pause() { send(.pause, key: .playPause, onlyIf: reportsPlaying) }
 
     func seek(to fraction: Double) {
-        guard let adapter, let duration = nowPlaying?.duration, duration > 0 else { return }
-        let target = duration * min(max(fraction, 0), 1)
-        if var item = nowPlaying {
-            item.elapsedTime = target
-            item.timestamp = .now
-            nowPlaying = item
+        guard let adapter, fraction.isFinite, var item = nowPlaying, let duration = item.duration, duration > 0 else {
+            return
         }
-        Task { try? await adapter.seek(to: target) }
+        let target = duration * min(max(fraction, 0), 1)
+        item.elapsedTime = target
+        item.timestamp = .now
+        perform(prediction: item) { try await adapter.seek(to: target) }
     }
 
     private func send(_ command: NowPlayingAdapter.Command, key: MediaKeys.Key, onlyIf condition: Bool = true) {
         guard condition else { return }
         if let adapter {
-            if nowPlaying?.isPlaying != nil, var item = nowPlaying {
-                // Show the new state right away; the adapter confirms it shortly.
-                switch command {
-                case .togglePlayPause: item.isPlaying.toggle()
-                case .play: item.isPlaying = true
-                case .pause: item.isPlaying = false
-                default: break
-                }
-                item.elapsedTime = item.elapsed()
-                item.timestamp = .now
-                nowPlaying = item
-                updateTicker()
+            var prediction = nowPlaying
+            let stalledSince = isStalled ? watch.quietSince : nil
+            switch command {
+            case .togglePlayPause: prediction?.setPlaying(!reportsPlaying, stalledSince: stalledSince)
+            case .play: prediction?.setPlaying(true)
+            case .pause: prediction?.setPlaying(false, stalledSince: stalledSince)
+            case .previousTrack, .nextTrack: prediction = nil
             }
-            Task { [log] in
-                do { try await adapter.send(command) } catch {
-                    log.error("Media command failed: \(error.localizedDescription, privacy: .public)")
-                }
-            }
+            perform(prediction: prediction) { try await adapter.send(command) }
         } else if MediaKeys.isAllowed {
             MediaKeys.press(key)
         } else {
             MediaKeys.requestPermission()
+        }
+    }
+
+    /// A failed command can undo only its own prediction. A fresh report
+    /// from the player or a more recent user action takes precedence.
+    private func perform(prediction: NowPlaying?, command: @escaping @Sendable () async throws -> Void) {
+        let previous = nowPlaying
+        if let prediction {
+            playbackRevision += 1
+            nowPlaying = prediction
+            clock = .now
+            updateTicker()
+        }
+        let revision = playbackRevision
+        Task { [weak self, log] in
+            do {
+                try await command()
+            } catch {
+                log.error("Media command failed: \(error.localizedDescription, privacy: .private)")
+                guard let self, prediction != nil, playbackRevision == revision else { return }
+                apply(previous)
+            }
         }
     }
 
@@ -194,18 +229,22 @@ final class MediaModel {
         isStartingPlayer = true
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
-        Task { [weak self] in
+        playerLaunch = Task { [weak self] in
             guard let self else { return }
             do {
                 let application = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+                guard !Task.isCancelled else { return }
                 let result = await YandexMusicControl.start(pid: application.processIdentifier)
+                guard !Task.isCancelled else { return }
                 self.isStartingPlayer = false
+                if nowPlaying?.appBundleIdentifier == bundleID && reportsPlaying { return }
                 switch result {
                 case .started, .alreadyPlaying: self.startMessage = nil
                 case .permissionRequired: self.startMessage = String(localized: "Allow Accessibility access for Polka, then press play again.")
                 case .notReady: self.startMessage = String(localized: "Could not start Yandex Music. Open the player and check that a track is selected.")
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 self.isStartingPlayer = false
                 self.startMessage = String(localized: "The selected player could not be opened.")
             }

@@ -45,13 +45,22 @@ public struct NowPlaying: Equatable, Sendable {
     /// The app to show and to bring forward: the browser, not its helper process.
     public var appBundleIdentifier: String { parentBundleIdentifier ?? bundleIdentifier }
 
+    /// Capture elapsed time under the old state. A pause must include time
+    /// played since the last report; resuming must exclude the paused time.
+    public mutating func setPlaying(_ playing: Bool, at now: Date = .now, stalledSince: Date? = nil) {
+        elapsedTime = elapsed(at: stalledSince ?? now)
+        timestamp = now
+        isPlaying = playing
+        if playing && playbackRate == 0 { playbackRate = 1 }
+    }
+
     /// Playback position at `date`, extrapolated while playing.
     public func elapsed(at date: Date = .now) -> TimeInterval? {
         guard let elapsedTime else { return nil }
         guard isPlaying, let timestamp else { return elapsedTime }
         let value = elapsedTime + max(0, date.timeIntervalSince(timestamp)) * max(playbackRate, 0)
         if let duration, duration > 0 { return min(value, duration) }
-        return value
+        return value.isFinite ? value : nil
     }
 
     public var progress: Double? {
@@ -91,6 +100,11 @@ extension NowPlaying {
     /// Artwork larger than this is dropped rather than decoded.
     public static let maximumArtworkSize = 4 * 1024 * 1024
 
+    private static func seconds(_ micros: Double) -> TimeInterval? {
+        guard micros >= 0, micros < Double(Int64.max) else { return nil }
+        return micros / 1_000_000
+    }
+
     public static func parse(line: Data) -> ParseResult {
         guard let decoded = try? JSONDecoder().decode(StreamLine.self, from: line), decoded.type == "data" else {
             return .ignored
@@ -112,9 +126,9 @@ extension NowPlaying {
                 title: title,
                 artist: payload.artist?.nilIfEmpty,
                 album: payload.album?.nilIfEmpty,
-                duration: payload.durationMicros.map { $0 / 1_000_000 },
-                elapsedTime: payload.elapsedTimeMicros.map { $0 / 1_000_000 },
-                timestamp: payload.timestampEpochMicros.map { Date(timeIntervalSince1970: $0 / 1_000_000) },
+                duration: payload.durationMicros.flatMap(seconds).flatMap { $0 > 0 ? $0 : nil },
+                elapsedTime: payload.elapsedTimeMicros.flatMap(seconds),
+                timestamp: payload.timestampEpochMicros.flatMap(seconds).map { Date(timeIntervalSince1970: $0) },
                 isPlaying: payload.playing ?? false,
                 playbackRate: payload.playbackRate ?? 1,
                 artwork: artwork

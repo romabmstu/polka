@@ -9,6 +9,10 @@ import PolkaCore
 /// `/usr/bin/perl` (see `Vendor/MediaRemoteAdapter`). Arguments are fixed;
 /// nothing user-provided reaches the process.
 public final class NowPlayingAdapter: @unchecked Sendable {
+    public enum Failure: Error, Equatable {
+        case invalidPosition
+    }
+
     public enum Command: Int, Sendable {
         case play = 0
         case pause = 1
@@ -24,9 +28,9 @@ public final class NowPlayingAdapter: @unchecked Sendable {
     /// Guards the mutable state below, which is touched from pipe and
     /// termination callbacks on arbitrary threads.
     private let lock = NSLock()
+    private var session: UUID?
     private var process: Process?
-    private var buffer = Data()
-    private var stopped = true
+    private var buffer = StreamBuffer()
     private var restarts = 0
 
     /// Looks for the adapter inside an app bundle: the script in Resources and
@@ -46,24 +50,30 @@ public final class NowPlayingAdapter: @unchecked Sendable {
         self.framework = framework
     }
 
+    deinit { stop() }
+
     /// Starts streaming updates. `onUpdate` receives `nil` when nothing plays.
     /// The helper is restarted if it exits, with a growing delay.
     public func start(onUpdate: @escaping @Sendable (NowPlaying?) -> Void) {
-        let alreadyRunning = lock.withLock {
-            stopped = false
-            return process != nil
+        let id = UUID()
+        let started = lock.withLock {
+            guard session == nil else { return false }
+            session = id
+            restarts = 0
+            return true
         }
-        guard !alreadyRunning else { return }
-        launch(onUpdate: onUpdate)
+        guard started else { return }
+        launch(session: id, onUpdate: onUpdate)
     }
 
     public func stop() {
         let running = lock.withLock {
-            stopped = true
+            session = nil
+            buffer = StreamBuffer()
             defer { process = nil }
             return process
         }
-        running?.terminate()
+        if let running, running.isRunning { running.terminate() }
     }
 
     public func send(_ command: Command) async throws {
@@ -71,7 +81,9 @@ public final class NowPlayingAdapter: @unchecked Sendable {
     }
 
     public func seek(to seconds: TimeInterval) async throws {
-        let micros = max(0, Int((seconds * 1_000_000).rounded()))
+        guard seconds >= 0, let micros = Int(exactly: (seconds * 1_000_000).rounded()) else {
+            throw Failure.invalidPosition
+        }
         try await run(["seek", String(micros)])
     }
 
@@ -82,7 +94,7 @@ public final class NowPlayingAdapter: @unchecked Sendable {
             timeout: .seconds(5))
     }
 
-    private func launch(onUpdate: @escaping @Sendable (NowPlaying?) -> Void) {
+    private func launch(session id: UUID, onUpdate: @escaping @Sendable (NowPlaying?) -> Void) {
         let process = Process()
         process.executableURL = URL(filePath: Self.perl)
         process.arguments = [
@@ -95,53 +107,94 @@ public final class NowPlayingAdapter: @unchecked Sendable {
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
 
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        output.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
             let chunk = handle.availableData
-            guard let self, !chunk.isEmpty else { return }
-            for line in self.appendAndSplit(chunk) {
-                if case .update(let item) = NowPlaying.parse(line: line) { onUpdate(item) }
+            guard !chunk.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let self, let process else { return }
+            let lines = self.lock.withLock {
+                self.process === process ? self.buffer.append(chunk) : []
+            }
+            for line in lines {
+                guard case .update(let item) = NowPlaying.parse(line: line) else { continue }
+                let current = self.lock.withLock {
+                    guard self.process === process else { return false }
+                    self.restarts = 0
+                    return true
+                }
+                guard current else { return }
+                onUpdate(item)
             }
         }
 
         let reader = UncheckedBox(output.fileHandleForReading)
-        process.terminationHandler = { [weak self] _ in
+        process.terminationHandler = { [weak self] finished in
             reader.value.readabilityHandler = nil
-            guard let self else { return }
-            let (shouldRestart, attempt) = self.lock.withLock {
-                self.process = nil
-                self.buffer.removeAll()
-                self.restarts += 1
-                return (!self.stopped, self.restarts)
-            }
-            guard shouldRestart, attempt <= 20 else { return }
-            onUpdate(nil)
-            let delay = min(30.0, pow(2.0, Double(attempt)))
-            DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, !self.lock.withLock({ self.stopped }) else { return }
-                self.launch(onUpdate: onUpdate)
-            }
+            self?.finished(finished, session: id, onUpdate: onUpdate)
         }
 
         do {
-            try process.run()
-            lock.withLock { self.process = process }
+            // Keep run and registration atomic with respect to stop, early
+            // exits, and retries scheduled before a new session started.
+            let launched = try lock.withLock {
+                guard session == id, self.process == nil else { return false }
+                self.process = process
+                try process.run()
+                return true
+            }
+            if !launched { reader.value.readabilityHandler = nil }
         } catch {
-            onUpdate(nil)
+            reader.value.readabilityHandler = nil
+            finished(process, session: id, onUpdate: onUpdate)
         }
     }
 
-    /// Accumulates output and returns complete lines. Lines are bounded so a
-    /// misbehaving helper cannot grow memory without limit.
-    private func appendAndSplit(_ chunk: Data) -> [Data] {
-        lock.withLock {
-            buffer.append(chunk)
+    private func finished(_ ended: Process, session id: UUID, onUpdate: @escaping @Sendable (NowPlaying?) -> Void) {
+        let attempt: Int? = lock.withLock {
+            guard session == id, process === ended else { return nil }
+            process = nil
+            buffer = StreamBuffer()
+            restarts = min(restarts + 1, 9)
+            return restarts
+        }
+        guard let attempt else { return }
+        if attempt == 1 { onUpdate(nil) }
+        let delay = min(300.0, pow(2.0, Double(attempt)))
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.launch(session: id, onUpdate: onUpdate)
+        }
+    }
+
+    /// Scan each byte once, even for large artwork. If a line overflows,
+    /// skip its entire remainder rather than parsing it as another update.
+    struct StreamBuffer {
+        private let limit: Int
+        private var pending = Data()
+        private var dropping = false
+
+        init(limit: Int = 16 * 1024 * 1024) {
+            self.limit = limit
+        }
+
+        mutating func append(_ chunk: Data) -> [Data] {
             var lines: [Data] = []
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                lines.append(Data(buffer[buffer.startIndex..<newline]))
-                buffer.removeSubrange(buffer.startIndex...newline)
+            var start = chunk.startIndex
+            while start < chunk.endIndex {
+                let end = chunk[start...].firstIndex(of: 0x0A) ?? chunk.endIndex
+                if !dropping && end - start <= limit - pending.count {
+                    pending.append(chunk[start..<end])
+                } else {
+                    dropping = true
+                    pending = Data()
+                }
+                guard end < chunk.endIndex else { break }
+                if !dropping && !pending.isEmpty { lines.append(pending) }
+                dropping = false
+                pending = Data()
+                start = end + 1
             }
-            if buffer.count > 16 * 1024 * 1024 { buffer.removeAll() }
-            if !lines.isEmpty { restarts = 0 }
             return lines
         }
     }

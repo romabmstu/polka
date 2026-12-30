@@ -18,6 +18,26 @@ public enum OutputVolume {
         level(of: defaultDevice())
     }
 
+    /// Always write to the device the user started editing. A headset may
+    /// disconnect between releasing the slider and Core Audio handling it.
+    public static func set(percent: Int, on device: AudioDeviceID) throws {
+        guard device != kAudioObjectUnknown, device == defaultDevice(), let previous = level(of: device) else {
+            throw AudioOutputs.Failure(status: kAudioHardwareBadDeviceError)
+        }
+        var address = mainVolumeAddress
+        var volume = Float32(min(max(percent, 0), 100)) / 100
+        let status = AudioObjectSetPropertyData(
+            device, &address, 0, nil, UInt32(MemoryLayout<Float32>.size), &volume)
+        guard status == noErr else { throw AudioOutputs.Failure(status: status) }
+        if previous.isMuted, device == defaultDevice() {
+            var mute = muteAddress
+            var off: UInt32 = 0
+            let unmuted = AudioObjectSetPropertyData(
+                device, &mute, 0, nil, UInt32(MemoryLayout<UInt32>.size), &off)
+            guard unmuted == noErr else { throw AudioOutputs.Failure(status: unmuted) }
+        }
+    }
+
     /// Every change of the output volume, mute or output device. Starts with
     /// the current level. Listening stops when the consuming task ends.
     public static func changes() -> AsyncStream<Level?> {

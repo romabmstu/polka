@@ -12,43 +12,53 @@ public enum YandexMusicControl {
 
     public static func start(pid: pid_t) async -> Result {
         guard AXIsProcessTrusted() else { return .permissionRequired }
-        return await Task.detached {
+        let search = Task.detached { () -> Result in
+            let deadline = ContinuousClock.now + .seconds(12)
             let application = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(application, 0.5)
             AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
             for _ in 0..<20 {
-                if let result = findPlayer(in: application) { return result }
+                guard !Task.isCancelled, ContinuousClock.now < deadline else { break }
+                if let result = findPlayer(in: application, deadline: deadline) { return result }
                 try? await Task.sleep(for: .milliseconds(500))
             }
             return .notReady
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await search.value
+        } onCancel: {
+            search.cancel()
+        }
     }
 
-    private static func findPlayer(in application: AXUIElement) -> Result? {
+    private static func findPlayer(in application: AXUIElement, deadline: ContinuousClock.Instant) -> Result? {
         var queue: [AXUIElement] = [application]
         var index = 0
         while index < queue.count && index < 3000 {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return .notReady }
             let element = queue[index]
             index += 1
             let label = stringAttribute(element, kAXDescriptionAttribute) ?? stringAttribute(element, kAXTitleAttribute)
             if label == "Плеер" || label == "Player" {
-                if let result = playButton(in: element) { return result }
+                if let result = playButton(in: element, deadline: deadline) { return result }
             }
             queue.append(contentsOf: children(element))
         }
         return nil
     }
 
-    private static func playButton(in player: AXUIElement) -> Result? {
+    private static func playButton(in player: AXUIElement, deadline: ContinuousClock.Instant) -> Result? {
         var queue: [AXUIElement] = [player]
         var index = 0
         while index < queue.count && index < 300 {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return .notReady }
             let element = queue[index]
             index += 1
             if stringAttribute(element, kAXRoleAttribute) == kAXButtonRole as String {
                 let label = stringAttribute(element, kAXDescriptionAttribute) ?? stringAttribute(element, kAXTitleAttribute)
                 if ["Пауза", "Pause"].contains(label ?? "") { return .alreadyPlaying }
                 if ["Воспроизведение", "Play", "Playback"].contains(label ?? "") {
+                    guard !Task.isCancelled, ContinuousClock.now < deadline else { return .notReady }
                     return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success ? .started : nil
                 }
             }
