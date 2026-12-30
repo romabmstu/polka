@@ -44,7 +44,13 @@ public final class CalendarService {
     }
 
     public func requestAccess() async -> Bool {
-        (try? await store.requestFullAccessToEvents()) ?? false
+        // Xcode 16 imports the async overload as nonisolated. Keep the store
+        // on the main actor and pass only the result back from EventKit.
+        await withCheckedContinuation { continuation in
+            store.requestFullAccessToEvents { @Sendable granted, _ in
+                continuation.resume(returning: granted)
+            }
+        }
     }
 
     /// Calls `handler` whenever events change on any synced calendar.
