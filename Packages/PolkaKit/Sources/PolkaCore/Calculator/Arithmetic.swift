@@ -6,9 +6,9 @@ import Foundation
 /// and nothing typed by the user is ever evaluated as code.
 ///
 ///     expression := term (("+" | "-") term)*
-///     term       := power (("*" | "/" | "%") power)*
+///     term       := power (("*" | "/") power)*
 ///     power      := unary ("^" power)?
-///     unary      := ("-" | "+") unary | postfix
+///     unary      := ("-" | "+")* postfix
 ///     postfix    := primary "%"?          // 15% means 0.15
 ///     primary    := number | "(" expression ")"
 public enum Arithmetic {
@@ -21,10 +21,13 @@ public enum Arithmetic {
     }
 
     public static func evaluate(_ input: String) throws(Failure) -> Decimal {
+        // Pasting into the calculator evaluates the whole expression on each edit.
+        guard input.utf8.count <= 8_192 else { throw .tooComplex }
         var parser = Parser(input)
         guard !parser.isAtEnd else { throw .empty }
         let value = try parser.expression()
         if let c = parser.peek() { throw .unexpectedCharacter(c) }
+        guard !value.isNaN else { throw .tooComplex }
         return value
     }
 
@@ -74,21 +77,28 @@ public enum Arithmetic {
         mutating func power() throws(Failure) -> Decimal {
             let base = try unary()
             guard peek() == "^" else { return base }
+            guard depth < 64 else { throw .tooComplex }
+            depth += 1
+            defer { depth -= 1 }
             index += 1
             let exponent = try power()
-            guard exponent.isWhole, abs(exponent) <= 1_000 else { throw .tooComplex }
+            guard !exponent.isNaN, exponent.isWhole, abs(exponent) <= 1_000 else { throw .tooComplex }
             let n = NSDecimalNumber(decimal: exponent).intValue
             let magnitude = Foundation.pow(base, abs(n))
+            guard !magnitude.isNaN else { throw .tooComplex }
             if n >= 0 { return magnitude }
             guard !magnitude.isZero else { throw .divisionByZero }
             return 1 / magnitude
         }
 
         mutating func unary() throws(Failure) -> Decimal {
-            guard let c = peek(), c == "-" || c == "+" else { return try postfix() }
-            index += 1
-            let value = try unary()
-            return c == "-" ? -value : value
+            var negative = false
+            while let c = peek(), c == "-" || c == "+" {
+                if c == "-" { negative.toggle() }
+                index += 1
+            }
+            let value = try postfix()
+            return negative ? -value : value
         }
 
         mutating func postfix() throws(Failure) -> Decimal {

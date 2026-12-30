@@ -66,7 +66,7 @@ final class CalculatorModel {
             ratesError = nil
         } catch {
             ratesError = String(localized: "Couldn’t update rates. Showing the last saved ones.")
-            log.error("Rates refresh failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Rates refresh failed: \(error.localizedDescription, privacy: .private)")
         }
     }
 

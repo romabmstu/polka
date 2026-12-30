@@ -33,7 +33,7 @@ private struct CalculatorCard: View {
                 HStack(alignment: .lastTextBaseline) {
                     Text("=").font(.system(size: 22)).foregroundStyle(Theme.tertiary)
                     Spacer()
-                    Text(calculator.formattedResult ?? "—")
+                    Text(calculator.formattedResult ?? "–")
                         .font(.system(size: 40, weight: .bold).monospacedDigit())
                         .lineLimit(1)
                         .minimumScaleFactor(0.4)
@@ -142,7 +142,7 @@ private struct ConverterCard: View {
             Spacer(minLength: 0)
             Text("Convert between your currencies")
                 .font(.system(size: 15, weight: .semibold))
-            Text("Rates are downloaded from open.er-api.com a few times a day. No personal data is sent; this is the only thing Polka uses the network for.")
+            Text("Polka downloads rates from open.er-api.com. The amounts you enter stay on this Mac.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -156,7 +156,7 @@ private struct ConverterCard: View {
     }
 
     private func formatted(_ value: Decimal?, code: String) -> String {
-        guard let value else { return "—" }
+        guard let value else { return "–" }
         return value.formatted(.currency(code: code).precision(.fractionLength(value < 100 ? 2 : 0)))
     }
 }
