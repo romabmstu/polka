@@ -6,12 +6,12 @@ import PolkaSystem
 @Observable
 final class AgendaModel {
     private(set) var access: CalendarService.Access
-    /// The day shown in the Calendar section.
-    private(set) var day = Calendar.current.startOfDay(for: .now)
+    private var dates = Dates()
+    var day: Date { dates.day }
+    var now: Date { dates.now }
     private(set) var items: [AgendaItem] = []
     private(set) var next: AgendaItem?
     private(set) var calendars: [CalendarInfo] = []
-    private(set) var now = Date.now
 
     @ObservationIgnored private let service = CalendarService()
     @ObservationIgnored private let preferences: Preferences
@@ -32,6 +32,7 @@ final class AgendaModel {
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, self != nil else { return }
                 self?.tick()
             }
         }
@@ -43,8 +44,12 @@ final class AgendaModel {
     }
 
     func reload() {
+        dates.refresh()
+        loadEvents()
+    }
+
+    private func loadEvents() {
         access = service.access
-        now = .now
         let hidden = preferences.hiddenCalendarIDs
         calendars = service.calendars()
         items = service.agenda(on: day, excluding: hidden)
@@ -59,8 +64,8 @@ final class AgendaModel {
     }
 
     func show(_ date: Date) {
-        day = Calendar.current.startOfDay(for: date)
-        reload()
+        dates.refresh(showing: date)
+        loadEvents()
     }
 
     func showToday() { show(.now) }
@@ -73,14 +78,33 @@ final class AgendaModel {
     }
 
     private func tick() {
-        let today = Calendar.current.startOfDay(for: now)
-        now = .now
-        let dayChanged = Calendar.current.startOfDay(for: now) != today
-        if dayChanged, Calendar.current.isDate(day, inSameDayAs: today) {
-            day = Calendar.current.startOfDay(for: now)
+        let dayChanged = dates.refresh()
+        if dayChanged || service.access != access || next.map({ $0.end <= now }) == true {
+            loadEvents()
         }
-        if dayChanged || next.map({ $0.end <= now }) == true {
-            reload()
+    }
+
+    /// Opening the shelf or receiving an EventKit notification may be the
+    /// first refresh after midnight, before the next timer tick.
+    struct Dates {
+        private(set) var day: Date
+        private(set) var now: Date
+
+        init(now: Date = .now, calendar: Calendar = .current) {
+            self.now = now
+            day = calendar.startOfDay(for: now)
+        }
+
+        @discardableResult
+        mutating func refresh(at date: Date = .now, showing selected: Date? = nil, calendar: Calendar = .current) -> Bool {
+            let changed = !calendar.isDate(now, inSameDayAs: date)
+            if let selected {
+                day = calendar.startOfDay(for: selected)
+            } else if changed && calendar.isDate(day, inSameDayAs: now) {
+                day = calendar.startOfDay(for: date)
+            }
+            now = date
+            return changed
         }
     }
 

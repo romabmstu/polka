@@ -10,6 +10,30 @@ public enum ClipboardImageCodec {
     /// Longest side of the preview shown in the clipboard list, in pixels
     /// (it is drawn at half that size in points).
     public static let previewPixelSize = 192
+    static let maximumSourceBytes = ClipboardHistory.maximumImageBytes * 4
+
+    /// A small compressed image can expand to a very large bitmap. Allow
+    /// 6K screenshots at 8 bits per channel, scaling down for deeper color.
+    static func fitsBitmapBudget(width: Int, height: Int, depth: Int) -> Bool {
+        guard (1...32_768).contains(width), (1...32_768).contains(height), (1...32).contains(depth) else {
+            return false
+        }
+        let bytesPerPixel = depth <= 8 ? 4 : (depth <= 16 ? 8 : 16)
+        return width * height * bytesPerPixel <= 96 * 1024 * 1024
+    }
+
+    private static func checkedSource(_ data: Data, png: Bool) -> (source: CGImageSource, width: Int, height: Int)? {
+        guard !data.isEmpty, data.count <= (png ? ClipboardHistory.maximumImageBytes : maximumSourceBytes),
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            !png || CGImageSourceGetType(source) == UTType.png.identifier as CFString,
+            CGImageSourceGetCount(source) > 0,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int,
+            let height = properties[kCGImagePropertyPixelHeight] as? Int,
+            fitsBitmapBudget(width: width, height: height, depth: properties[kCGImagePropertyDepth] as? Int ?? 8)
+        else { return nil }
+        return (source, width, height)
+    }
 
     /// Raw picture bytes as copied: PNG kept as is, anything else ImageIO
     /// reads (TIFF from Preview or Photos, JPEG, HEIC) converted to PNG.
@@ -29,28 +53,22 @@ public enum ClipboardImageCodec {
             guard let converted = pngData(from: data), converted.count <= limit else { return nil }
             png = converted
         }
-        guard let image = CGImageSourceCreateWithData(png as CFData, nil),
-            CGImageSourceGetCount(image) > 0,
-            let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
-            let width = properties[kCGImagePropertyPixelWidth] as? Int,
-            let height = properties[kCGImagePropertyPixelHeight] as? Int,
-            width > 0, height > 0
+        guard let image = checkedSource(png, png: true), let preview = preview(of: image.source)
         else { return nil }
-        return ClipboardImage(png: png, pixelWidth: width, pixelHeight: height, preview: preview(of: image) ?? Data())
+        return ClipboardImage(png: png, pixelWidth: image.width, pixelHeight: image.height, preview: preview)
     }
 
     /// TIFF for apps that can't paste PNG. Made only when such an app asks.
     public static func tiffData(fromPNG png: Data) -> Data? {
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
-            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        guard let checked = checkedSource(png, png: true),
+            let image = CGImageSourceCreateImageAtIndex(checked.source, 0, nil)
         else { return nil }
         return encode(image, as: .tiff)
     }
 
     static func pngData(from data: Data) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-            CGImageSourceGetCount(source) > 0,
-            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        guard let checked = checkedSource(data, png: false),
+            let image = CGImageSourceCreateImageAtIndex(checked.source, 0, nil)
         else { return nil }
         return encode(image, as: .png)
     }

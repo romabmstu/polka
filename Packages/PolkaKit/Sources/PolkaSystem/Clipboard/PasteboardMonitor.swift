@@ -13,9 +13,9 @@ public final class PasteboardMonitor {
     private let pasteboard: NSPasteboard
     private var lastChangeCount: Int
     private var timer: Timer?
-    /// Changes whenever monitoring stops, so a picture still being prepared
-    /// is dropped instead of landing in a history the user just turned off.
+    /// Clear and Stop invalidate pictures still being decoded.
     private var session = 0
+    private(set) var conversion: Task<Void, Never>?
     /// Keeps the TIFF provider for the picture Polka last put on the pasteboard.
     private var tiffProvider: TIFFProvider?
     public enum Content {
@@ -48,13 +48,22 @@ public final class PasteboardMonitor {
     public func stop() {
         timer?.invalidate()
         timer = nil
+        discardPending()
+    }
+
+    /// Leave the system pasteboard intact, but ignore everything copied
+    /// before the user cleared history, including changes not yet polled.
+    public func discardPending() {
         session += 1
+        if pasteboard.changeCount != lastChangeCount { tiffProvider = nil }
+        lastChangeCount = pasteboard.changeCount
     }
 
     /// Puts text the user picked from history back on the pasteboard without
     /// recording it again.
     public func copy(_ text: String) {
         pasteboard.clearContents()
+        tiffProvider = nil
         pasteboard.setString(text, forType: .string)
         lastChangeCount = pasteboard.changeCount
     }
@@ -63,6 +72,7 @@ public final class PasteboardMonitor {
     /// only paste TIFF get one converted when they ask for it.
     public func copy(_ image: ClipboardImage) {
         pasteboard.clearContents()
+        tiffProvider = nil
         let item = NSPasteboardItem()
         item.setData(image.png, forType: .png)
         let provider = TIFFProvider(png: image.png)
@@ -71,30 +81,42 @@ public final class PasteboardMonitor {
         lastChangeCount = pasteboard.changeCount
     }
 
-    private func poll() {
+    func poll() {
+        guard isRunning else { return }
         let count = pasteboard.changeCount
         guard count != lastChangeCount else { return }
-        lastChangeCount = count
+        tiffProvider = nil
 
         let types = pasteboard.types ?? []
-        guard ClipboardPrivacy.shouldRecord(types: types.map(\.rawValue)) else { return }
+        guard ClipboardPrivacy.shouldRecord(types: types.map(\.rawValue)) else {
+            lastChangeCount = count
+            return
+        }
         if let text = pasteboard.string(forType: .string) {
+            guard pasteboard.changeCount == count else { return }
+            lastChangeCount = count
             onContent(.text(text))
             return
         }
+        // Decode one picture at a time. Until the decoder is free leave any
+        // newer picture on the pasteboard, instead of queueing large buffers.
+        guard conversion == nil else { return }
+        lastChangeCount = count
         // Copied files come with their Finder icon as a picture; that is not
         // what the user copied.
-        guard !types.contains(.fileURL), let source = readImageSource(types: types) else { return }
+        guard !types.contains(.fileURL), let source = readImageSource(types: types),
+            pasteboard.changeCount == count else { return }
         let copiedAt = Date.now
         let session = self.session
-        Task.detached(priority: .utility) { [weak self] in
-            guard let image = ClipboardImageCodec.makeImage(from: source) else { return }
+        conversion = Task.detached(priority: .utility) { [weak self] in
+            let image = ClipboardImageCodec.makeImage(from: source)
             await self?.deliver(image, copiedAt: copiedAt, session: session)
         }
     }
 
-    private func deliver(_ image: ClipboardImage, copiedAt: Date, session: Int) {
-        guard session == self.session, isRunning else { return }
+    private func deliver(_ image: ClipboardImage?, copiedAt: Date, session: Int) {
+        conversion = nil
+        guard let image, session == self.session, isRunning else { return }
         onContent(.image(image, copiedAt: copiedAt))
     }
 
@@ -105,7 +127,8 @@ public final class PasteboardMonitor {
             return data.count <= limit ? .png(data) : nil
         }
         // Uncompressed TIFF is several times larger than the PNG it becomes.
-        if types.contains(.tiff), let tiff = pasteboard.data(forType: .tiff), tiff.count <= limit * 4 {
+        if types.contains(.tiff), let tiff = pasteboard.data(forType: .tiff),
+            tiff.count <= ClipboardImageCodec.maximumSourceBytes {
             return .other(tiff)
         }
         return nil

@@ -44,11 +44,7 @@ public final class CalendarService {
     }
 
     public func requestAccess() async -> Bool {
-        await withCheckedContinuation { continuation in
-            store.requestFullAccessToEvents { granted, _ in
-                continuation.resume(returning: granted)
-            }
-        }
+        (try? await store.requestFullAccessToEvents()) ?? false
     }
 
     /// Calls `handler` whenever events change on any synced calendar.
@@ -70,19 +66,30 @@ public final class CalendarService {
             .sorted { ($0.source, $0.title) < ($1.source, $1.title) }
     }
 
-    /// `nil` means all calendars; an empty selection would match nothing.
-    private func selection(excluding hidden: Set<String>) -> [EKCalendar]? {
-        guard !hidden.isEmpty else { return nil }
-        let shown = store.calendars(for: .event).filter { !hidden.contains($0.calendarIdentifier) }
-        return shown.isEmpty ? nil : shown
+    /// EventKit treats nil as "all calendars". Do not issue a query at all
+    /// when the last visible calendar has been turned off.
+    static func queryVisible<C, Event>(
+        _ calendars: [C], excluding hidden: Set<String>, id: (C) -> String, query: ([C]) -> [Event]
+    ) -> [Event] {
+        let visible = calendars.filter { !hidden.contains(id($0)) }
+        return visible.isEmpty ? [] : query(visible)
+    }
+
+    private func events(from start: Date, to end: Date, excluding hidden: Set<String>) -> [EKEvent] {
+        func matching(_ calendars: [EKCalendar]?) -> [EKEvent] {
+            let predicate = store.predicateForEvents(withStart: start, end: end, calendars: calendars)
+            return store.events(matching: predicate)
+        }
+        if hidden.isEmpty { return matching(nil) }
+        return Self.queryVisible(
+            store.calendars(for: .event), excluding: hidden, id: { $0.calendarIdentifier }, query: matching)
     }
 
     public func agenda(on day: Date, excluding hidden: Set<String> = [], calendar: Calendar = .current) -> [AgendaItem] {
         guard access == .granted else { return [] }
         let start = calendar.startOfDay(for: day)
         guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return [] }
-        let predicate = store.predicateForEvents(withStart: start, end: end, calendars: selection(excluding: hidden))
-        return store.events(matching: predicate)
+        return events(from: start, to: end, excluding: hidden)
             .filter { $0.status != .canceled }
             .sorted { lhs, rhs in
                 if lhs.isAllDay != rhs.isAllDay { return lhs.isAllDay }
@@ -96,9 +103,7 @@ public final class CalendarService {
         after date: Date = .now, horizon: TimeInterval = 24 * 60 * 60, excluding hidden: Set<String> = []
     ) -> AgendaItem? {
         guard access == .granted else { return nil }
-        let predicate = store.predicateForEvents(
-            withStart: date, end: date.addingTimeInterval(horizon), calendars: selection(excluding: hidden))
-        return store.events(matching: predicate)
+        return events(from: date, to: date.addingTimeInterval(horizon), excluding: hidden)
             .filter { !$0.isAllDay && $0.status != .canceled && $0.endDate > date }
             .min { ($0.startDate ?? .distantPast) < ($1.startDate ?? .distantPast) }
             .map { AgendaItem($0) }

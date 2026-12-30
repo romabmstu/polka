@@ -13,7 +13,7 @@ struct CalendarSection: View {
                 symbol: "calendar",
                 title: "Your day at a glance",
                 message:
-                    "Polka reads the calendars already on this Mac — Google, iCloud, Exchange. Nothing leaves your computer."
+                    "Polka reads Google, iCloud and Exchange calendars on this Mac. Calendar data stays on your Mac."
             ) {
                 Button("Allow Calendar") { Task { await agenda.requestAccess() } }
                     .buttonStyle(CapsuleButtonStyle(prominent: true))
