@@ -1,6 +1,10 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "FSNT API is available": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "API FSNT доступен" } } } },
+    "FSNT key saved": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Ключ FSNT сохранён" } } } },
+    "Polka cannot confirm API access. Open FSNT and check the API, port and key.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Нет ответа от API. Откройте FSNT, проверьте, включён ли API, и сверьте порт и ключ." } } } },
+    "Scenario stopped. Check the VPN connection.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сценарий остановлен. Проверьте VPN." } } } },
     "Star on GitHub": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звезда на GitHub" } } } },
     "A star helps other people find Polka.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звезда помогает другим людям найти Polka." } } } },
     "Open Player": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Открыть плеер" } } } },
@@ -22,6 +26,9 @@
     "Allow Accessibility access for Polka, then press play again.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Разрешите Polka доступ в разделе «Универсальный доступ», затем снова нажмите Play." } } } },
     "Could not start Yandex Music. Open the player and check that a track is selected.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось включить Яндекс Музыку. Откройте плеер и проверьте, выбран ли трек." } } } },
     "Loading tabs…": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Загрузка вкладок…" } } } },
+    "Could not read the tab library. Your changes will not be saved.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось прочитать библиотеку вкладок. Сохранение изменений недоступно." } } } },
+    "Tabs restored from a backup. Recent changes may be missing. The damaged file was kept.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Вкладки восстановлены из резервной копии. Последние изменения могли не сохраниться. Повреждённый файл сохранён отдельно." } } } },
+    "Tabs changed on disk. Your edits were saved. Look for the other version in Recovery (conflict-*.json).": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Файл вкладок изменился на диске. Ваши правки сохранены. Другая версия лежит в папке Recovery (conflict-*.json)." } } } },
     "Could not save tabs. Check available disk space and folder permissions, then try again.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось сохранить вкладки. Проверьте свободное место и доступ к папке, затем повторите попытку." } } } },
     "Could not save tabs": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось сохранить вкладки" } } } },
     "Polka is still open so your changes are not lost. Check available disk space and folder permissions, then try again.": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Polka остаётся открытой, чтобы изменения не пропали. Проверьте свободное место и доступ к папке, затем повторите попытку." } } } },
@@ -63,7 +70,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сохранено вкладок: %lld — в «%@»"
+            "value": "В «%2$@» сохранено вкладок: %1$lld"
           }
         }
       }
@@ -270,6 +277,7 @@
         }
       }
     },
+    "Could not save image": { "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось сохранить изображение" } } } },
     "Added to Shelf": {
       "localizations": {
         "ru": {
@@ -830,12 +838,12 @@
         }
       }
     },
-    "Copy some text or a picture and it shows up here. Kept in memory only; passwords are skipped.": {
+    "Copy text or an image to see it here. History clears when you quit Polka.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Скопируйте текст или картинку — они появятся здесь. Хранится только в памяти, пароли пропускаются."
+            "value": "Скопируйте текст или изображение, чтобы увидеть его здесь. При выходе из Polka история очистится."
           }
         }
       }
@@ -1110,16 +1118,6 @@
         }
       }
     },
-    "For clients that don’t appear in System Settings › VPN. Polka turns them on by opening the app and off by quitting it, so let the app connect at launch.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Для клиентов, которых нет в Системных настройках › VPN. Polka включает их, открывая приложение, и выключает, закрывая его, — поэтому включите в приложении подключение при запуске."
-          }
-        }
-      }
-    },
     "Found automatically": {
       "localizations": {
         "ru": {
@@ -1280,12 +1278,12 @@
         }
       }
     },
-    "In memory only. Passwords and one-time codes are skipped.": {
+    "In memory only. Items marked as private are skipped.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Только в памяти. Пароли и одноразовые коды пропускаются."
+            "value": "Только в памяти. Скрытые данные пропускаются."
           }
         }
       }
@@ -1845,17 +1843,17 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "На дисплеях без чёлки Polka — капсула вверху по центру. Наведите на неё курсор или нажмите ⌥⇧K."
+            "value": "На дисплеях без чёлки Polka находится в центре строки меню. Наведите на неё курсор или нажмите ⌥⇧K."
           }
         }
       }
     },
-    "One click to switch VPN, music and tabs together — for work, calls or the evening.": {
+    "Switch VPN, music and tabs in one click.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Один клик — и VPN, музыка и вкладки переключаются вместе: для работы, созвонов или вечера."
+            "value": "Переключайте VPN, музыку и вкладки одним нажатием."
           }
         }
       }
@@ -2165,7 +2163,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Наведите курсор на чёлку, чтобы открыть, уведите — закроется. ⌥⇧K открывает с клавиатуры, ⌥⇧S сохраняет текущую вкладку браузера."
+            "value": "Наведите курсор на чёлку, чтобы открыть Polka. Отведите курсор, чтобы закрыть. Нажмите ⌥⇧K для открытия с клавиатуры или ⌥⇧S для сохранения вкладки браузера."
           }
         }
       }
@@ -2220,7 +2218,7 @@
         }
       }
     },
-    "Polka reads the calendars already on this Mac — Google, iCloud, Exchange. Nothing leaves your computer.": {
+    "Polka reads Google, iCloud and Exchange calendars on this Mac. Calendar data stays on your Mac.": {
       "localizations": {
         "ru": {
           "stringUnit": {
@@ -2350,12 +2348,12 @@
         }
       }
     },
-    "Rates are downloaded from open.er-api.com a few times a day. No personal data is sent; this is the only thing Polka uses the network for.": {
+    "Polka downloads rates from open.er-api.com. The amounts you enter stay on this Mac.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Курсы загружаются с open.er-api.com несколько раз в день. Личные данные не передаются; больше Polka сеть ни для чего не использует."
+            "value": "Polka загружает курсы с open.er-api.com. Введённые суммы остаются на этом Mac."
           }
         }
       }
@@ -2610,12 +2608,12 @@
         }
       }
     },
-    "Scenarios run several actions at once — connect a VPN, switch to dark mode, set the volume, open or quit apps, start music, open a group of tabs or run a shortcut.": {
+    "A scenario can connect a VPN, switch to dark mode, set the volume, open or quit apps, start music, open a group of tabs or run a shortcut.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сценарий выполняет несколько действий сразу: подключает VPN, включает тёмную тему, задаёт громкость, открывает или закрывает приложения, включает музыку, открывает группу вкладок или запускает быструю команду."
+            "value": "Сценарий может подключить VPN, включить тёмную тему, настроить громкость, открыть или закрыть приложения, запустить музыку, открыть группу вкладок или выполнить быструю команду."
           }
         }
       }
@@ -2720,12 +2718,12 @@
         }
       }
     },
-    "Shown in the panel — drag to reorder": {
+    "Drag to reorder sections in the panel": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "В панели — перетащите, чтобы изменить порядок"
+            "value": "Перетащите разделы, чтобы изменить их порядок на полке"
           }
         }
       }
@@ -2756,16 +2754,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Исходный код"
-          }
-        }
-      }
-    },
-    "Start music in any app — Polka shows it here and controls it.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Включите музыку в любом приложении — Polka покажет её здесь и даст ей управлять."
           }
         }
       }
@@ -2870,12 +2858,12 @@
         }
       }
     },
-    "The only network request Polka makes: open.er-api.com, a few times a day, with no personal data.": {
+    "Polka requests rates from open.er-api.com without sending your calculations.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Единственный сетевой запрос Polka: open.er-api.com несколько раз в день, без личных данных."
+            "value": "Polka получает курсы с open.er-api.com. Ваши расчёты остаются на этом Mac."
           }
         }
       }
@@ -3210,12 +3198,12 @@
         }
       }
     },
-    "When on, Polka remembers the last 30 things you copied, pictures included — in memory only, never on disk. Passwords are skipped.": {
+    "Polka keeps up to 30 copied items in memory. It skips items marked as private by the source app.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Если включить, Polka запомнит 30 последних скопированных фрагментов, включая картинки, — только в памяти, не на диске. Пароли пропускаются."
+            "value": "Polka хранит в памяти до 30 скопированных фрагментов. Если приложение пометило данные как скрытые, они не попадут в историю."
           }
         }
       }
@@ -3226,16 +3214,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Всё окно · %lld"
-          }
-        }
-      }
-    },
-    "Works with Yandex Music, Music, Spotify and video in the browser — whatever is playing.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Работает с Яндекс Музыкой, Музыкой, Spotify и видео в браузере — со всем, что играет."
           }
         }
       }

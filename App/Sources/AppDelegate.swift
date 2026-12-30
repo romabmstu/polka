@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsController: SettingsWindowController?
     private var hotKeys: [GlobalHotKey] = []
     private var servicesProvider: ServicesProvider?
+    private var selectionRead: Task<Void, Never>?
     private var isSavingBeforeQuit = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -75,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        selectionRead?.cancel()
         model.media.stop()
     }
 
@@ -109,14 +111,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.model.saveFromBrowser()
         }
         let translate = GlobalHotKey(keyCode: UInt32(kVK_ANSI_T), modifiers: modifiers) { [weak self] in
-            self?.openTranslator(with: SelectedText.read())
+            self?.translateSelection()
         }
         hotKeys = [toggle, save, translate].compactMap { $0 }
+    }
+
+    private func translateSelection() {
+        selectionRead?.cancel()
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, SelectedText.isAllowed else {
+            openTranslator(with: nil)
+            return
+        }
+        let navigationID = model.panel.navigationID
+        let input = TranslatorModel.shared.input
+        selectionRead = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let text = await Task.detached { SelectedText.read(from: pid) }.value
+            guard let self, !Task.isCancelled, model.panel.navigationID == navigationID,
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                TranslatorModel.shared.input == input else { return }
+            selectionRead = nil
+            openTranslator(with: text)
+        }
     }
 
     /// ⌥⇧T and "Translate with Polka": opens the Translator with the text, or
     /// empty and ready for typing when there is none.
     private func openTranslator(with text: String?) {
+        selectionRead?.cancel()
+        selectionRead = nil
         TranslatorModel.shared.load(text)
         model.panel.section = .translator
         model.panel.openForKeyboard()

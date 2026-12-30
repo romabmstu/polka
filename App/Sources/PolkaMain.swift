@@ -8,6 +8,8 @@ enum Main {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
-        app.run()
+        // NSApplication holds its delegate weakly. Keep the composition root
+        // alive for the whole event loop, including optimized Release builds.
+        withExtendedLifetime(delegate) { app.run() }
     }
 }

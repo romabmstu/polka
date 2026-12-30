@@ -33,7 +33,21 @@ final class PanelState {
 
     private(set) var isExpanded = false
     private(set) var isPinned = false
-    var section: PanelSection = .overview
+    var section: PanelSection = .overview {
+        didSet {
+            guard section != oldValue else { return }
+            navigationID = UUID()
+            isEditingText = false
+        }
+    }
+    @ObservationIgnored private(set) var navigationID = UUID()
+
+    /// A file promise may resolve after the user has switched sections or
+    /// reopened the shelf. Keep the file without overriding the new selection.
+    func showDroppedFiles(from id: UUID) {
+        guard isExpanded, id == navigationID, saveRequest == nil else { return }
+        section = .shelf
+    }
     var style: Style = .pill(menuBarHeight: 24)
     private(set) var flash: Flash?
     /// Set while a text field in the panel is being edited, so the panel does
@@ -71,6 +85,7 @@ final class PanelState {
 
     func collapse() {
         guard isExpanded else { return }
+        navigationID = UUID()
         isExpanded = false
         isPinned = false
         isEditingText = false
@@ -79,6 +94,7 @@ final class PanelState {
     }
 
     func presentSavePicker(_ request: SaveRequest) {
+        navigationID = UUID()
         saveRequest = request
         openForKeyboard()
     }

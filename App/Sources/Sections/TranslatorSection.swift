@@ -29,7 +29,11 @@ struct TranslatorSection: View {
 private struct TranslatorPane: View {
     @Environment(AppModel.self) private var app
     @State private var translator = TranslatorModel.shared
-    @State private var configuration: TranslationSession.Configuration?
+    private struct SessionRequest {
+        var configuration: TranslationSession.Configuration
+        let request: TranslatorModel.Request
+    }
+    @State private var sessionRequest: SessionRequest?
     @FocusState private var inputFocused: Bool
 
     var body: some View {
@@ -44,8 +48,8 @@ private struct TranslatorPane: View {
         }
         .task(id: translator.requestKey) { await schedule() }
         .task { await loadLanguages() }
-        .translationTask(configuration) { session in
-            await TranslationRunner.run(session)
+        .translationTask(sessionRequest?.configuration) { [request = sessionRequest?.request] session in
+            if let request { await TranslationRunner.run(session, request: request) }
         }
         .onChange(of: translator.focusRequest) { inputFocused = true }
         .onChange(of: inputFocused) { _, focused in app.panel.isEditingText = focused }
@@ -278,10 +282,11 @@ private struct TranslatorPane: View {
             translator.fail(request, message: String(localized: "Translation language availability is unknown.", table: "Translator"))
             return
         }
-        if configuration?.source == source, configuration?.target == target {
-            configuration?.invalidate()
+        if var configuration = sessionRequest?.configuration, configuration.source == source, configuration.target == target {
+            configuration.invalidate()
+            sessionRequest = SessionRequest(configuration: configuration, request: request)
         } else {
-            configuration = TranslationSession.Configuration(source: source, target: target)
+            sessionRequest = SessionRequest(configuration: .init(source: source, target: target), request: request)
         }
     }
 
@@ -300,13 +305,15 @@ private struct TranslatorPane: View {
 /// view so it works the same whichever actor SwiftUI calls it on.
 @available(macOS 15, *)
 private enum TranslationRunner {
-    static func run(_ session: TranslationSession) async {
-        guard let request = await MainActor.run(body: { TranslatorModel.shared.pending }) else { return }
+    static func run(_ session: TranslationSession, request: TranslatorModel.Request) async {
+        guard !Task.isCancelled, await MainActor.run(body: { TranslatorModel.shared.pending == request }) else { return }
         do {
             let response = try await session.translate(request.text)
+            guard !Task.isCancelled else { return }
             let text = response.targetText
             await MainActor.run { TranslatorModel.shared.finish(request, translation: text) }
         } catch {
+            guard !Task.isCancelled else { return }
             let message = Self.message(for: error)
             await MainActor.run { TranslatorModel.shared.fail(request, message: message) }
         }

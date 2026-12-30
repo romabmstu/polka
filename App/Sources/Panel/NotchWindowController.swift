@@ -313,7 +313,7 @@ final class NotchWindowController {
         }
 
         // A settings or setup window must remain usable above the shelf.
-        if NSApp.windows.contains(where: { isAuxiliaryWindow($0) && $0.isVisible && $0.isKeyWindow }) {
+        if let window = NSApp.keyWindow, isAuxiliaryWindow(window) {
             cancelHover()
             return
         }
@@ -332,7 +332,11 @@ final class NotchWindowController {
                 try? await Task.sleep(for: delay)
                 guard let self, !Task.isCancelled else { return }
                 self.hoverTask = nil
-                if self.collapsedArea.contains(NSEvent.mouseLocation) { self.model.panel.expand() }
+                guard self.model.preferences.openOnHover,
+                    self.collapsedArea.contains(NSEvent.mouseLocation),
+                    NSApp.keyWindow.map({ !self.isAuxiliaryWindow($0) }) ?? true
+                else { return }
+                self.model.panel.expand()
             }
         } else {
             cancelHover()

@@ -15,9 +15,11 @@ struct PanelRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil) { providers in
             guard panel.isExpanded else { return false }
-            let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+            let navigationID = panel.navigationID
+            let fileProviders = providers.lazy.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+                .prefix(ShelfModel.capacity)
             for provider in fileProviders {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { @Sendable [app] item, _ in
                     let url: URL?
                     if let data = item as? Data { url = URL(dataRepresentation: data, relativeTo: nil) }
                     else if let value = item as? URL { url = value }
@@ -25,7 +27,7 @@ struct PanelRootView: View {
                     guard let url, url.isFileURL else { return }
                     Task { @MainActor in
                         app.shelf.add([url])
-                        panel.section = .shelf
+                        panel.showDroppedFiles(from: navigationID)
                     }
                 }
             }

@@ -82,17 +82,28 @@ final class Preferences {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         openOnHover = defaults.object(forKey: Key.openOnHover) as? Bool ?? true
-        hoverDelay = defaults.object(forKey: Key.hoverDelay) as? Double ?? 0.12
+        let delay = defaults.object(forKey: Key.hoverDelay) as? Double ?? 0.12
+        hoverDelay = delay.isFinite ? min(0.6, max(0, delay)) : 0.12
         display = defaults.string(forKey: Key.display).flatMap { DisplayChoice(rawValue: $0) } ?? .pointer
         // Read as plain IDs so a section saved by a newer version (after going
         // back to an older one) doesn't reset the whole layout.
         let allSections = PanelSection.allCases.map(\.rawValue)
         let originalSections = PanelSection.original.map(\.rawValue)
         let knownSections = defaults.stringArray(forKey: Key.knownSections)
-        sections = SectionLayout.restore(
-            saved: Self.load([String].self, Key.sections, defaults), known: knownSections,
+        let saved = Self.load([String].self, Key.sections, defaults)
+        let restored = SectionLayout.restore(
+            saved: saved, known: knownSections,
             all: allSections, original: originalSections
-        ).compactMap(PanelSection.init(rawValue:))
+        )
+        sections = restored.compactMap(PanelSection.init(rawValue:))
+        // Persist newly introduced sections before marking them known. Preserve
+        // any IDs a newer Polka saved in case the user returns to that version.
+        if let saved {
+            let additions = restored.filter { !saved.contains($0) }
+            if !additions.isEmpty, let data = try? JSONEncoder().encode(saved + additions) {
+                defaults.set(data, forKey: Key.sections)
+            }
+        }
         defaults.set(
             SectionLayout.known(before: knownSections, all: allSections, original: originalSections),
             forKey: Key.knownSections)
@@ -103,7 +114,8 @@ final class Preferences {
         scenarios = Self.load([Scenario].self, Key.scenarios, defaults) ?? []
         hasSeenWelcome = defaults.bool(forKey: Key.welcome)
         showMeetingCountdown = defaults.object(forKey: Key.meetingCountdown) as? Bool ?? true
-        meetingLeadMinutes = defaults.object(forKey: Key.meetingLead) as? Int ?? 30
+        let lead = defaults.integer(forKey: Key.meetingLead)
+        meetingLeadMinutes = [10, 15, 30, 60].contains(lead) ? lead : 30
         showVPNIndicator = defaults.object(forKey: Key.vpnIndicator) as? Bool ?? true
         showMusicIndicator = defaults.object(forKey: Key.musicIndicator) as? Bool ?? true
         closeAfterOpeningTab = defaults.object(forKey: Key.closeAfterOpen) as? Bool ?? true

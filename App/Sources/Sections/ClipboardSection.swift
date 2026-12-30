@@ -10,7 +10,7 @@ struct ClipboardSection: View {
             Placeholder(
                 symbol: "doc.on.clipboard",
                 title: "Clipboard history is off",
-                message: "When on, Polka remembers the last 30 things you copied, pictures included — in memory only, never on disk. Passwords are skipped."
+                message: "Polka keeps up to 30 copied items in memory. It skips items marked as private by the source app."
             ) {
                 Button("Turn On") {
                     app.preferences.clipboardHistoryEnabled = true
@@ -22,7 +22,7 @@ struct ClipboardSection: View {
             Placeholder(
                 symbol: "doc.on.clipboard",
                 title: "Nothing copied yet",
-                message: "Copy some text or a picture and it shows up here. Kept in memory only; passwords are skipped."
+                message: "Copy text or an image to see it here. History clears when you quit Polka."
             )
         } else {
             VStack(spacing: 8) {
@@ -35,7 +35,7 @@ struct ClipboardSection: View {
                 }
                 .scrollIndicators(.never)
                 HStack {
-                    Label("In memory only. Passwords and one-time codes are skipped.", systemImage: "lock")
+                    Label("In memory only. Items marked as private are skipped.", systemImage: "lock")
                         .foregroundStyle(Theme.tertiary)
                     Spacer()
                     Button("Clear") { clipboard.clear() }
@@ -115,8 +115,13 @@ private struct ClipboardRow: View {
             Button("Copy") { app.clipboard.copy(entry) }
             if entry.image != nil {
                 Button("Add to Shelf") {
-                    if let image = entry.image, app.shelf.add(png: image.png, copiedAt: entry.copiedAt) {
-                        app.panel.flash(.init(symbol: "tray.and.arrow.down", text: String(localized: "Added to Shelf")))
+                    guard let image = entry.image else { return }
+                    Task {
+                        if await app.shelf.add(png: image.png, copiedAt: entry.copiedAt) {
+                            app.panel.flash(.init(symbol: "tray.and.arrow.down", text: String(localized: "Added to Shelf")))
+                        } else {
+                            app.panel.flash(.init(symbol: "exclamationmark.triangle", text: String(localized: "Could not save image")))
+                        }
                     }
                 }
             }

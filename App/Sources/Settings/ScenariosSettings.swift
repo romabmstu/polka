@@ -130,7 +130,7 @@ struct ScenariosSettings: View {
                 ScenarioEditor(id: id, draft: ScenarioDraft(scenario))
                     .id(id)
             } else {
-                Text("Scenarios run several actions at once — connect a VPN, switch to dark mode, set the volume, open or quit apps, start music, open a group of tabs or run a shortcut.")
+                Text("A scenario can connect a VPN, switch to dark mode, set the volume, open or quit apps, start music, open a group of tabs or run a shortcut.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(30)

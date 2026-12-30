@@ -6,17 +6,17 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Отчёт поможет это исправить. Он откроется на GitHub с кратким описанием сбоя и основными сведениями о системе — перед отправкой его можно прочитать. Polka также покажет полный файл сбоя, чтобы его можно было приложить."
+            "value": "На GitHub откроется черновик отчёта с описанием сбоя и сведениями о системе. Проверьте его перед отправкой. Polka также покажет файл сбоя, который можно приложить к отчёту."
           }
         }
       }
     },
-    "A report opens on GitHub with your Polka and macOS versions and which permissions are on — no personal data. You can read it before posting.": {
+    "Review your Polka and macOS versions, settings and permissions in the report before posting it on GitHub.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Отчёт откроется на GitHub с версиями Polka и macOS и списком включённых разрешений — без личных данных. Перед отправкой его можно прочитать."
+            "value": "Проверьте версии Polka и macOS, настройки и разрешения в отчёте перед публикацией на GitHub."
           }
         }
       }
@@ -166,7 +166,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Наведите курсор на чёлку, чтобы открыть панель, уведите — она закроется. На мониторе без чёлки используйте небольшую капсулу в строке меню."
+            "value": "Наведите курсор на чёлку, чтобы открыть панель. Отведите курсор, чтобы закрыть. На мониторе без чёлки наведите курсор на капсулу в строке меню."
           }
         }
       }

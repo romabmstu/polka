@@ -19,11 +19,19 @@ final class TranslatorModel {
         let target: String
     }
 
-    var input = "" {
-        didSet { if TranslationRoute.prepare(input) == nil { reset() } }
+    var input = "" { didSet { if input != oldValue { reset() } } }
+    var primary: String {
+        didSet {
+            if primary != oldValue { reset() }
+            defaults.set(primary, forKey: Key.primary)
+        }
     }
-    var primary: String { didSet { defaults.set(primary, forKey: Key.primary) } }
-    var secondary: String { didSet { defaults.set(secondary, forKey: Key.secondary) } }
+    var secondary: String {
+        didSet {
+            if secondary != oldValue { reset() }
+            defaults.set(secondary, forKey: Key.secondary)
+        }
+    }
 
     private(set) var output = ""
     private(set) var detected: String?
@@ -71,6 +79,7 @@ final class TranslatorModel {
 
     func finish(_ request: Request, translation: String) {
         guard request == pending else { return }
+        pending = nil
         output = translation
         isWorking = false
         history.record(.init(text: request.text, translation: translation, source: request.source, target: request.target))
@@ -78,6 +87,7 @@ final class TranslatorModel {
 
     func fail(_ request: Request, message: String, needsDownload: Bool = false) {
         guard request == pending else { return }
+        pending = nil
         isWorking = false
         output = ""
         errorText = message

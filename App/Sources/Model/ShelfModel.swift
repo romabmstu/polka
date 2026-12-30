@@ -19,38 +19,48 @@ final class ShelfModel {
         var name: String { url.lastPathComponent }
     }
 
+    static let capacity = 40
     private(set) var items: [Item] = []
 
     func add(_ urls: [URL]) {
         var seen = Set(items.map(\.url))
-        let fresh = urls.filter(\.isFileURL)
-            .map { URLNormalizer.pathForm(of: $0).standardizedFileURL }
-            .filter { seen.insert($0).inserted }
-        items.insert(contentsOf: fresh.map { Item(id: UUID(), url: $0, bookmark: try? $0.bookmarkData()) }, at: 0)
-        if items.count > 40 { items.removeLast(items.count - 40) }
+        var fresh: [Item] = []
+        for candidate in urls where candidate.isFileURL {
+            let url = URLNormalizer.pathForm(of: candidate).standardizedFileURL
+            guard seen.insert(url).inserted else { continue }
+            fresh.append(Item(id: UUID(), url: url, bookmark: try? url.bookmarkData()))
+            if fresh.count == Self.capacity { break }
+        }
+        items.insert(contentsOf: fresh, at: 0)
+        if items.count > Self.capacity { items.removeLast(items.count - Self.capacity) }
     }
 
     /// Writes a picture from clipboard history to a private temporary folder
     /// so it can be dragged out or sent with AirDrop like any file. Only done
     /// when the user asks; macOS clears the folder on its own.
     @discardableResult
-    func add(png: Data, copiedAt date: Date) -> Bool {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "Shelf", directoryHint: .isDirectory)
+    func add(png: Data, copiedAt date: Date, in root: URL = FileManager.default.temporaryDirectory) async -> Bool {
+        let folder = root.appending(path: "PolkaImage-\(UUID())", directoryHint: .isDirectory)
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
-            let stamp = formatter.string(from: date)
-            // Two pictures copied within the same second must not share a file.
-            var url = folder.appending(path: "Image \(stamp).png")
-            var copy = 2
-            while let existing = try? Data(contentsOf: url), existing != png {
-                url = folder.appending(path: "Image \(stamp) \(copy).png")
-                copy += 1
-            }
-            try png.write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path(percentEncoded: false))
+            // A private directory per export avoids reading or overwriting
+            // earlier pictures, even if two have the same timestamp.
+            let url = try await Task.detached(priority: .userInitiated) {
+                let manager = FileManager.default
+                try manager.createDirectory(
+                    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+                let url = folder.appending(path: "Image \(formatter.string(from: date)).png")
+                do {
+                    try png.write(to: url, options: .withoutOverwriting)
+                    try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path(percentEncoded: false))
+                    return url
+                } catch {
+                    try? manager.removeItem(at: folder)
+                    throw error
+                }
+            }.value
             add([url])
             return true
         } catch {
@@ -75,7 +85,8 @@ final class ShelfModel {
         }
         let path = item.url.path(percentEncoded: false)
         // A file in the Trash still exists, but the user has thrown it away.
-        item.isMissing = !FileManager.default.fileExists(atPath: path) || path.contains("/.Trash")
+        let inTrash = item.url.pathComponents.contains { $0 == ".Trash" || $0 == ".Trashes" }
+        item.isMissing = !FileManager.default.fileExists(atPath: path) || inTrash
         return item
     }
 
