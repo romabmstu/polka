@@ -1,5 +1,5 @@
+import Darwin
 import Foundation
-import os
 
 public struct CommandResult: Sendable {
     public let exitStatus: Int32
@@ -12,6 +12,8 @@ public struct CommandResult: Sendable {
 public enum CommandError: Error, Equatable {
     case launchFailed(String)
     case timedOut
+    case outputTooLarge
+    case pipeFailed
     case failed(status: Int32, message: String)
 }
 
@@ -29,11 +31,12 @@ public struct CommandRunner: Sendable {
         input: String? = nil,
         timeout: Duration = .seconds(20)
     ) async throws -> CommandResult {
+        try Task.checkCancellation()
         let job = Job(executable: executable, arguments: arguments)
         return try await withTaskCancellationHandler {
             try await job.start(input: input, timeout: timeout)
         } onCancel: {
-            job.terminate()
+            job.cancel()
         }
     }
 
@@ -54,21 +57,21 @@ public struct CommandRunner: Sendable {
     }
 }
 
-/// Owns one `Process` and its pipes. Mutable state is behind a lock, which is
-/// what makes the unchecked `Sendable` conformance sound.
+/// One serial queue owns the child, its pipes and the continuation. No pipe
+/// operation may block this queue, including when the tool stops reading stdin.
 private final class Job: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "io.github.romabmstu.Polka.command")
     private let process = Process()
     private let stdout = Pipe()
     private let stderr = Pipe()
-    private let stdin = Pipe()
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    private struct State {
-        var output = Data()
-        var errorOutput = Data()
-        var timedOut = false
-    }
-
+    private var readers: [DispatchSourceRead] = []
+    private var writer: DispatchSourceWrite?
+    private var input = Data()
+    private var output = Data()
+    private var errorOutput = Data()
+    private var failure: (any Error)?
+    private var continuation: CheckedContinuation<CommandResult, any Error>?
+    private var timer: Task<Void, Never>?
     private static let maximumOutput = 4 * 1024 * 1024
 
     init(executable: String, arguments: [String]) {
@@ -80,72 +83,144 @@ private final class Job: @unchecked Sendable {
     }
 
     func start(input: String?, timeout: Duration) async throws -> CommandResult {
-        if input == nil {
-            process.standardInput = FileHandle.nullDevice
-        } else {
-            process.standardInput = stdin
-        }
-
-        stdout.fileHandleForReading.readabilityHandler = { [state] handle in
-            let chunk = handle.availableData
-            state.withLock { if $0.output.count < Self.maximumOutput { $0.output.append(chunk) } }
-        }
-        stderr.fileHandleForReading.readabilityHandler = { [state] handle in
-            let chunk = handle.availableData
-            state.withLock { if $0.errorOutput.count < Self.maximumOutput { $0.errorOutput.append(chunk) } }
-        }
-
+        try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
-            process.terminationHandler = { [self] finished in
-                stdout.fileHandleForReading.readabilityHandler = nil
-                stderr.fileHandleForReading.readabilityHandler = nil
-                let restOut = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
-                let restErr = (try? stderr.fileHandleForReading.readToEnd()) ?? Data()
-                let snapshot = state.withLock { state -> State in
-                    state.output.append(restOut)
-                    state.errorOutput.append(restErr)
-                    return state
+            queue.async { [self] in
+                if let failure {
+                    continuation.resume(throwing: failure)
+                    return
                 }
-                if snapshot.timedOut {
-                    continuation.resume(throwing: CommandError.timedOut)
-                } else {
-                    continuation.resume(
-                        returning: CommandResult(
-                            exitStatus: finished.terminationStatus,
-                            output: String(decoding: snapshot.output, as: UTF8.self),
-                            errorOutput: String(decoding: snapshot.errorOutput, as: UTF8.self)
-                        ))
+                self.continuation = continuation
+                let stdin = input.map { _ in Pipe() }
+                if let stdin { process.standardInput = stdin }
+                else { process.standardInput = FileHandle.nullDevice }
+                process.terminationHandler = { [self] _ in
+                    queue.async { self.finish() }
                 }
-            }
-
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(throwing: CommandError.launchFailed(error.localizedDescription))
-                return
-            }
-
-            if let input {
-                let writer = stdin.fileHandleForWriting
-                try? writer.write(contentsOf: Data(input.utf8))
-                try? writer.close()
-            }
-
-            Task { [weak self] in
-                try? await Task.sleep(for: timeout)
-                self?.expire()
+                do {
+                    try process.run()
+                } catch {
+                    process.terminationHandler = nil
+                    self.continuation = nil
+                    continuation.resume(throwing: CommandError.launchFailed(error.localizedDescription))
+                    return
+                }
+                timer = Task { [weak self] in
+                    do { try await Task.sleep(for: timeout) } catch { return }
+                    self?.stop(with: CommandError.timedOut)
+                }
+                watch(stdout)
+                watch(stderr)
+                if let stdin, let input { write(input, to: stdin.fileHandleForWriting) }
             }
         }
     }
 
-    func terminate() {
-        if process.isRunning { process.terminate() }
+    func cancel() { stop(with: CancellationError()) }
+
+    private func stop(with error: any Error) {
+        queue.async { self.abort(error) }
     }
 
-    private func expire() {
+    private func abort(_ error: any Error) {
+        guard failure == nil else { return }
+        failure = error
         guard process.isRunning else { return }
-        state.withLock { $0.timedOut = true }
         process.terminate()
+        // Escalate only for the direct child if graceful termination failed.
+        queue.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+            guard let self, self.continuation != nil, self.process.isRunning else { return }
+            let pid = self.process.processIdentifier
+            if pid > 0 { _ = Darwin.kill(pid, SIGKILL) }
+        }
+    }
+
+    private func watch(_ pipe: Pipe) {
+        let handle = pipe.fileHandleForReading
+        let fd = handle.fileDescriptor
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { abort(CommandError.pipeFailed); return }
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        let index = readers.count
+        readers.append(source)
+        // Keep the descriptor alive until dispatch has removed its event source.
+        // The termination handler can still drain this handle after EOF.
+        source.setCancelHandler { withExtendedLifetime(handle) {} }
+        source.setEventHandler { [weak self] in
+            guard let self, self.continuation != nil else { return }
+            if self.drain(pipe) { self.readers[index].cancel() }
+        }
+        source.resume()
+    }
+
+    /// Drain data already in the pipe. An inherited descriptor in a descendant
+    /// must not keep us waiting for EOF after the direct child has exited.
+    private func drain(_ pipe: Pipe) -> Bool {
+        guard failure == nil else { return true }
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        var buffer = [UInt8](repeating: 0, count: 32 * 1024)
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count == 0 { return true }
+            if count < 0 {
+                if errno == EINTR { continue }
+                if errno == EAGAIN { return false }
+                abort(CommandError.pipeFailed)
+                return true
+            }
+            let size = pipe === stdout ? output.count : errorOutput.count
+            guard count <= Self.maximumOutput - size else {
+                abort(CommandError.outputTooLarge)
+                return true
+            }
+            if pipe === stdout { output.append(buffer, count: count) }
+            else { errorOutput.append(buffer, count: count) }
+        }
+    }
+
+    private func write(_ text: String, to handle: FileHandle) {
+        let fd = handle.fileDescriptor
+        guard fcntl(fd, F_SETNOSIGPIPE, 1) != -1, fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else {
+            abort(CommandError.pipeFailed)
+            return
+        }
+        input = Data(text.utf8)
+        let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
+        writer = source
+        source.setCancelHandler { try? handle.close() }
+        source.setEventHandler { [weak self] in
+            guard let self, self.continuation != nil else { return }
+            if !self.input.isEmpty {
+                let written = self.input.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+                if written < 0 {
+                    let code = errno
+                    if code == EAGAIN || code == EINTR { return }
+                    self.writer?.cancel()
+                    if code != EPIPE { self.abort(CommandError.pipeFailed) }
+                    return
+                }
+                self.input.removeFirst(written)
+            }
+            if self.input.isEmpty { self.writer?.cancel() }
+        }
+        source.resume()
+    }
+
+    private func finish() {
+        guard let continuation else { return }
+        self.continuation = nil
+        process.terminationHandler = nil
+        timer?.cancel()
+        writer?.cancel()
+        for reader in readers { reader.cancel() }
+        _ = drain(stdout)
+        _ = drain(stderr)
+        if let failure {
+            continuation.resume(throwing: failure)
+        } else {
+            continuation.resume(returning: CommandResult(
+                exitStatus: process.terminationStatus,
+                output: String(decoding: output, as: UTF8.self),
+                errorOutput: String(decoding: errorOutput, as: UTF8.self)))
+        }
     }
 }
