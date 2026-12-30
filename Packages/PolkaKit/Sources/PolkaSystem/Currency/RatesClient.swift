@@ -43,11 +43,11 @@ public actor RatesClient {
     public func refresh() async throws -> ExchangeRates {
         var request = URLRequest(url: Self.endpoint)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await BoundedTransfer.data(
+            for: request, in: session, limit: Self.maximumResponseSize, tooLarge: Failure.tooLarge)
 
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Failure.badResponse(status) }
-        guard data.count <= Self.maximumResponseSize else { throw Failure.tooLarge }
 
         let rates = try ExchangeRates.decodeOpenERAPI(data)
         try? store(rates)

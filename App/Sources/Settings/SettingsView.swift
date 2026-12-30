@@ -228,7 +228,7 @@ private struct SectionsSettings: View {
                 }
                 .frame(minHeight: 260)
             } header: {
-                Text("Shown in the panel — drag to reorder")
+                Text("Drag to reorder sections in the panel")
             }
             let hidden = PanelSection.allCases.filter { !preferences.isEnabled($0) }
             if !hidden.isEmpty {
@@ -301,7 +301,7 @@ private struct PrivacySettings: View {
                 Toggle("Download exchange rates", isOn: $preferences.exchangeRatesEnabled)
                 CurrencyListField()
             } footer: {
-                Text("The only network request Polka makes: open.er-api.com, a few times a day, with no personal data.")
+                Text("Polka requests rates from open.er-api.com without sending your calculations.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -377,6 +377,7 @@ private struct UpdatesSettings: View {
                     Text("Releases").tag(UpdateChannel.stable)
                     Text("Every new build (beta)").tag(UpdateChannel.beta)
                 }
+                .disabled(updates.isInstalling)
                 .onChange(of: preferences.updateChannel) { _, channel in
                     Task { await updates.check(channel: channel) }
                 }
@@ -410,7 +411,7 @@ private struct UpdatesSettings: View {
                     }
                     Spacer()
                     Button("Check Now") { Task { await updates.check(channel: preferences.updateChannel) } }
-                        .disabled(updates.state == .checking)
+                        .disabled(updates.state == .checking || updates.isInstalling)
                 }
                 if updates.available != nil || updates.hasFailed {
                     UpdateDetails()
@@ -466,7 +467,7 @@ private struct AboutSettings: View {
                     Text("Welcome Guide…", tableName: "Support")
                 }
             }
-            Text("A report opens on GitHub with your Polka and macOS versions and which permissions are on — no personal data. You can read it before posting.", tableName: "Support")
+            Text("Review your Polka and macOS versions, settings and permissions in the report before posting it on GitHub.", tableName: "Support")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

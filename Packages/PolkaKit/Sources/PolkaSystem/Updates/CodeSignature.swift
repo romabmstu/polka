@@ -30,19 +30,22 @@ public enum CodeSignature {
     /// app's designated requirement (its bundle ID and signing certificate).
     /// `nil` for an ad-hoc signed development build, which has no certificate
     /// to pin; release builds are always signed with the project certificate.
-    public static func designatedRequirementOfRunningApp() -> SecRequirement? {
+    public static func designatedRequirementOfRunningApp() throws -> SecRequirement? {
         var code: SecCode?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        let ownStatus = SecCodeCopySelf([], &code)
+        guard ownStatus == errSecSuccess, let code else { throw Failure.invalid(ownStatus) }
         var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        let staticStatus = SecCodeCopyStaticCode(code, [], &staticCode)
+        guard staticStatus == errSecSuccess, let staticCode else { throw Failure.invalid(staticStatus) }
         var info: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &info) == errSecSuccess,
-            let info = info as? [String: Any],
-            let certificates = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
-            !certificates.isEmpty
-        else { return nil }
+        let infoStatus = SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &info)
+        guard infoStatus == errSecSuccess, let info = info as? [String: Any],
+            let flags = info[kSecCodeInfoFlags as String] as? NSNumber
+        else { throw Failure.invalid(infoStatus) }
+        if SecCodeSignatureFlags(rawValue: flags.uint32Value).contains(.adhoc) { return nil }
         var requirement: SecRequirement?
-        guard SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess else { return nil }
+        let status = SecCodeCopyDesignatedRequirement(staticCode, [], &requirement)
+        guard status == errSecSuccess, let requirement else { throw Failure.invalid(status) }
         return requirement
     }
 }

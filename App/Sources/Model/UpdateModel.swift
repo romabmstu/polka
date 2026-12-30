@@ -4,6 +4,13 @@ import OSLog
 import PolkaCore
 import PolkaSystem
 
+protocol UpdateSource: Sendable {
+    func latest(on channel: UpdateChannel) async throws -> UpdateManifest
+    func prepare(_ manifest: UpdateManifest, bundleIdentifier: String) async throws -> URL
+}
+
+extension Updater: UpdateSource {}
+
 @MainActor
 @Observable
 final class UpdateModel {
@@ -27,7 +34,7 @@ final class UpdateModel {
     @ObservationIgnored var beforeInstall: () async throws -> Void = {}
     @ObservationIgnored private var announcedBuild = 0
     @ObservationIgnored private var checkSequence = 0
-    @ObservationIgnored private let updater: Updater?
+    @ObservationIgnored private let updater: (any UpdateSource)?
     @ObservationIgnored private var schedule: Task<Void, Never>?
     @ObservationIgnored private let log = Logger(subsystem: "Polka", category: "updates")
 
@@ -38,11 +45,20 @@ final class UpdateModel {
         Task.detached(priority: .background) { Updater.removeLeftovers() }
     }
 
+    init(updater: any UpdateSource) {
+        self.updater = updater
+    }
+
     var available: UpdateManifest? {
         switch state {
         case .available(let manifest), .downloading(let manifest): manifest
         default: nil
         }
+    }
+
+    var isInstalling: Bool {
+        if case .downloading = state { return true }
+        return false
     }
 
     /// Checks shortly after launch and then every 15 minutes while enabled.
@@ -63,10 +79,13 @@ final class UpdateModel {
             state = .failed(String(localized: "The update key is missing. Reinstall Polka from the official release."))
             return
         }
-        if case .downloading = state { return }
+        guard !isInstalling, !(quietly && state == .checking) else { return }
         checkSequence += 1
         let sequence = checkSequence
         if !quietly { state = .checking }
+        defer {
+            if sequence == checkSequence, state == .checking { state = .idle }
+        }
         do {
             let latest = try await updater.latest(on: channel)
             guard isCurrentCheck(sequence) else { return }
@@ -92,39 +111,48 @@ final class UpdateModel {
             state = .failed(String(localized: "No signed update is available for this channel. Check the release page or choose another channel."))
         } catch is URLError {
             guard isCurrentCheck(sequence) else { return }
+            if quietly, available?.channel == channel { return }
             state = .failed(String(localized: "Could not connect to GitHub. Check your connection and VPN settings, then try again."))
         } catch {
             guard isCurrentCheck(sequence) else { return }
-            log.error("Update check failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Update check failed: \(error.localizedDescription, privacy: .private)")
             state = .failed(String(localized: "Couldn’t check for updates. Check your connection and try again."))
         }
     }
 
     private func isCurrentCheck(_ sequence: Int) -> Bool {
-        guard sequence == checkSequence else { return false }
+        guard sequence == checkSequence, !Task.isCancelled else { return false }
         if case .downloading = state { return false }
         return true
     }
 
     func install() async {
-        guard let updater, let manifest = available, let id = Bundle.main.bundleIdentifier else { return }
+        guard !Task.isCancelled, let updater, case .available(let manifest) = state,
+            let id = Bundle.main.bundleIdentifier else { return }
         checkSequence += 1
         state = .downloading(manifest)
         do {
             let app = try await updater.prepare(manifest, bundleIdentifier: id)
+            defer { Updater.discardPreparedApp(app) }
+            try Task.checkCancellation()
             do {
                 try await beforeInstall()
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 state = .failed(String(localized: "Could not save tabs, so the update was not installed. Check disk space and permissions, then try again."))
                 return
             }
+            try Task.checkCancellation()
             try Updater.installAndRelaunch(app, replacing: Bundle.main.bundleURL, newBuild: manifest.build)
+        } catch where Task.isCancelled || error is CancellationError {
+            state = .available(manifest)
         } catch Updater.Failure.notInstalledInApplications {
             state = .failed(String(localized: "Move Polka to the Applications folder, open it from there and try again."))
         } catch is URLError {
             state = .failed(String(localized: "Could not connect to GitHub. Check your connection and VPN settings, then try again."))
         } catch {
-            log.error("Update failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Update failed: \(error.localizedDescription, privacy: .private)")
             state = .failed(String(localized: "The update couldn’t be completed. Check Polka in Applications and try again."))
         }
     }
