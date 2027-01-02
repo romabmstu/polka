@@ -24,9 +24,15 @@ header.nav { display: flex; align-items: center; justify-content: space-between;
 .lang, .refresh { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 8px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
 .refresh:disabled { opacity: .5; cursor: default; }
 [data-lang="ru"] .en, [data-lang="en"] .ru { display: none; }
+[data-app="polka"] .korobka, [data-app="korobka"] .polka { display: none; }
 
 h1 { font-size: clamp(30px, 5vw, 44px); letter-spacing: -.03em; line-height: 1.1; margin: 28px 0 10px; }
 .lead { color: var(--muted); margin: 0 0 24px; }
+.switch { display: inline-flex; gap: 2px; padding: 3px; margin: 8px 0 18px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+.switch a { display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 8px; border-radius: 9px; color: var(--muted); font-size: 14.5px; font-weight: 600; text-decoration: none; }
+.switch a:hover { color: var(--fg); }
+.switch a[aria-current] { background: rgba(255,255,255,.1); color: var(--fg); }
+.switch img { width: 22px; height: 22px; }
 .status { color: var(--dim); font-size: 13.5px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 18px; }
 .error { color: #ffd18a; background: rgba(255,159,10,.08); box-shadow: inset 0 0 0 1px rgba(255,159,10,.22); border-radius: 12px; padding: 12px 14px; font-size: 14.5px; margin-bottom: 18px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 12px; }
@@ -52,14 +58,19 @@ footer { padding: 50px 0 40px; color: var(--dim); font-size: 13px; }
 <body>
 <div class="wrap">
   <header class="nav">
-    <a class="brand" href="./"><img src="assets/favicon.png" alt="">Polka</a>
+    <a class="brand polka" href="./"><img src="assets/favicon.png" alt="">Polka</a>
+    <a class="brand korobka" href="../korobka/"><img src="../korobka/assets/icon.png" alt="">Korobka</a>
     <nav class="nav-links">
-      <a href="https://github.com/romabmstu/polka/releases">Releases</a>
+      <a id="all-releases" href="https://github.com/romabmstu/polka/releases">Releases</a>
       <button class="lang" id="lang" type="button">RU</button>
     </nav>
   </header>
 
   <h1><span class="en">Downloads</span><span class="ru">Скачивания</span></h1>
+  <nav class="switch" id="switch">
+    <a href="#polka"><img src="assets/favicon.png" alt="">Polka</a>
+    <a href="#korobka"><img src="../korobka/assets/icon.png" alt="">Korobka</a>
+  </nav>
   <p class="lead"><span class="en">Live counts from GitHub releases. The main number is downloads of the disk image: installs from the site, the README and Homebrew.</span><span class="ru">Живые цифры из релизов на GitHub. Главное число показывает скачивания образа диска, то есть установки с сайта, из README и через Homebrew.</span></p>
 
   <div class="status">
@@ -70,7 +81,7 @@ footer { padding: 50px 0 40px; color: var(--dim); font-size: 13px; }
 
   <section class="tiles">
     <div class="tile main">
-      <div class="label"><span class="en">Installs (Polka.dmg)</span><span class="ru">Установки (Polka.dmg)</span></div>
+      <div class="label"><span class="en">Installs</span><span class="ru">Установки</span> (<span data-name>Polka</span>.dmg)</div>
       <div class="value" id="installs">—</div>
       <div class="note"><span class="en">All releases together</span><span class="ru">Все релизы вместе</span></div>
     </div>
@@ -82,7 +93,7 @@ footer { padding: 50px 0 40px; color: var(--dim); font-size: 13px; }
     <div class="tile">
       <div class="label"><span class="en">In-app updates</span><span class="ru">Обновления из приложения</span></div>
       <div class="value" id="updates">—</div>
-      <div class="note"><span class="en">Release archives downloaded by Polka</span><span class="ru">Архивы релизов, скачанные самой Polka</span></div>
+      <div class="note"><span class="en">Release archives downloaded by <span data-name>Polka</span></span><span class="ru">Архивы релизов, скачанные самой <span data-name>Polka</span></span></div>
     </div>
     <div class="tile">
       <div class="label"><span class="en">GitHub stars</span><span class="ru">Звёзды на GitHub</span></div>
@@ -108,15 +119,15 @@ footer { padding: 50px 0 40px; color: var(--dim); font-size: 13px; }
   <div class="table">
     <table>
       <tbody>
-        <tr><td><span class="en">Updates to the current beta build</span><span class="ru">Обновления до текущей бета-сборки</span></td><td class="num" id="beta-updates">—</td></tr>
+        <tr><td><span class="polka"><span class="en">Updates to the current beta build</span><span class="ru">Обновления до текущей бета-сборки</span></span><span class="korobka"><span class="en">Installs of the betas before 0.1.1</span><span class="ru">Установки бета-версий до 0.1.1</span></span></td><td class="num" id="beta">—</td></tr>
       </tbody>
     </table>
   </div>
 
   <ul class="explain">
     <li><span class="en">GitHub counts every download, yours included, and can't tell people apart.</span><span class="ru">GitHub считает каждое скачивание, включая ваши, и не различает людей.</span></li>
-    <li><span class="en">update.json is left out: running copies of Polka fetch it to check for updates, so it counts checks, not people.</span><span class="ru">update.json не учитывается: запущенные копии Polka запрашивают его при проверке обновлений, это проверки, а не люди.</span></li>
-    <li><span class="en">Beta files are replaced with every build, so their counters start again from zero each time.</span><span class="ru">Файлы беты заменяются при каждой сборке, поэтому их счётчики каждый раз начинаются с нуля.</span></li>
+    <li><span class="en">update.json is left out: running copies of <span data-name>Polka</span> fetch it to check for updates, so it counts checks, not people.</span><span class="ru">update.json не учитывается: запущенные копии <span data-name>Polka</span> запрашивают его при проверке обновлений, это проверки, а не люди.</span></li>
+    <li class="polka"><span class="en">Beta files are replaced with every build, so their counters start again from zero each time.</span><span class="ru">Файлы беты заменяются при каждой сборке, поэтому их счётчики каждый раз начинаются с нуля.</span></li>
   </ul>
 
   <footer><span class="en">Counts come from the public GitHub API, at most 60 requests an hour from one network.</span><span class="ru">Цифры из открытого API GitHub, не больше 60 запросов в час с одной сети.</span></footer>
@@ -124,13 +135,17 @@ footer { padding: 50px 0 40px; color: var(--dim); font-size: 13px; }
 
 <script>
 (() => {
-  const repo = 'romabmstu/polka';
+  const apps = {
+    polka: { name: 'Polka', repo: 'romabmstu/polka', image: 'Polka.dmg', archive: /^Polka-.+\.zip$/, beta: /^Polka-.+\.zip$/ },
+    korobka: { name: 'Korobka', repo: 'romabmstu/korobka', image: 'Korobka.dmg', archive: /^Korobka\.zip$/, beta: /^Korobka\.dmg$/ },
+  };
   const body = document.body;
   const $ = id => document.getElementById(id);
   let saved = null;
   try { saved = localStorage.getItem('polka-lang'); } catch (e) {}
   let lang = saved === 'ru' || saved === 'en' ? saved : ((navigator.language || 'en').toLowerCase().startsWith('ru') ? 'ru' : 'en');
-  let last = null;
+  const loaded = {};
+  let app;
 
   const t = (en, ru) => lang === 'ru' ? ru : en;
   const number = n => new Intl.NumberFormat(lang).format(n);
@@ -141,21 +156,43 @@ footer { padding: 50px 0 40px; color: var(--dim); font-size: 13px; }
     lang = l;
     body.dataset.lang = l;
     document.documentElement.lang = l;
-    document.title = t('Polka downloads', 'Скачивания Polka');
+    document.title = t(`${apps[app].name} downloads`, `Скачивания ${apps[app].name}`);
     $('lang').textContent = l === 'ru' ? 'EN' : 'RU';
-    if (last) render(last.releases, last.repo, last.at);
+    if (loaded[app]) render(loaded[app]);
   };
 
-  const isUpdateArchive = name => /^Polka-.+\.zip$/.test(name);
+  function show() {
+    const name = location.hash.slice(1);
+    app = Object.hasOwn(apps, name) ? name : 'polka';
+    body.dataset.app = app;
+    for (const link of $('switch').children) {
+      if (link.hash === `#${app}`) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    for (const place of document.querySelectorAll('[data-name]')) place.textContent = apps[app].name;
+    $('all-releases').href = `https://github.com/${apps[app].repo}/releases`;
+    $('error').hidden = true;
+    $('refresh').disabled = false;
+    if (!loaded[app]) {
+      for (const id of ['installs', 'latest', 'updates', 'stars', 'beta']) $(id).textContent = '—';
+      for (const id of ['latest-note', 'forks']) $(id).textContent = '\u00a0';
+      $('releases').replaceChildren();
+      $('updated').textContent = t('Loading…', 'Загружаю…');
+      load();
+    }
+    applyLang(lang);
+  }
+
   const count = (assets, test) => assets.filter(a => test(a.name)).reduce((s, a) => s + a.download_count, 0);
 
-  function render(releases, info, at) {
+  function render({ releases, info, at }) {
+    const { repo, image, archive, beta: betaFile } = apps[app];
     const stable = releases.filter(r => !r.prerelease && !r.draft);
     const beta = releases.filter(r => r.prerelease);
     const rows = stable.map(r => ({
       tag: r.tag_name, published: r.published_at,
-      installs: count(r.assets, n => n === 'Polka.dmg'),
-      updates: count(r.assets, isUpdateArchive),
+      installs: count(r.assets, n => n === image),
+      updates: count(r.assets, n => archive.test(n)),
     }));
     $('installs').textContent = number(rows.reduce((s, r) => s + r.installs, 0));
     $('updates').textContent = number(rows.reduce((s, r) => s + r.updates, 0));
@@ -191,11 +228,14 @@ footer { padding: 50px 0 40px; color: var(--dim); font-size: 13px; }
       return tr;
     }));
 
-    $('beta-updates').textContent = number(beta.reduce((s, r) => s + count(r.assets, isUpdateArchive), 0));
+    $('beta').textContent = number(beta.reduce((s, r) => s + count(r.assets, n => betaFile.test(n)), 0));
     $('updated').textContent = t(`Updated at ${time(at)}`, `Обновлено в ${time(at)}`);
   }
 
   async function load() {
+    // The other app may be chosen before GitHub answers.
+    const asked = app;
+    const { repo } = apps[asked];
     $('refresh').disabled = true;
     $('error').hidden = true;
     try {
@@ -214,25 +254,26 @@ footer { padding: 50px 0 40px; color: var(--dim); font-size: 13px; }
         throw new Error(t(`GitHub answered ${releasesResponse.status}. Try again in a minute.`,
           `GitHub ответил ${releasesResponse.status}. Попробуйте через минуту.`));
       }
-      last = { releases: await releasesResponse.json(), repo: await repoResponse.json(), at: new Date() };
-      render(last.releases, last.repo, last.at);
+      loaded[asked] = { releases: await releasesResponse.json(), info: await repoResponse.json(), at: new Date() };
+      if (asked === app) render(loaded[asked]);
     } catch (error) {
+      if (asked !== app) return;
       $('error').textContent = error.message || t('Could not reach GitHub.', 'Не удалось связаться с GitHub.');
       $('error').hidden = false;
-      if (!last) $('updated').textContent = '';
+      if (!loaded[asked]) $('updated').textContent = '';
     } finally {
-      $('refresh').disabled = false;
+      if (asked === app) $('refresh').disabled = false;
     }
   }
 
-  applyLang(lang);
+  show();
+  addEventListener('hashchange', show);
   $('lang').addEventListener('click', () => {
     const next = lang === 'ru' ? 'en' : 'ru';
     try { localStorage.setItem('polka-lang', next); } catch (e) {}
     applyLang(next);
   });
   $('refresh').addEventListener('click', load);
-  load();
 })();
 </script>
 </body>
